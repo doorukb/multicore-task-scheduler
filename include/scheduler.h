@@ -24,15 +24,12 @@ extern int *currentTask;
 extern int **resultsPerCore;
 extern int *resultCountPerCore;
 
-/* -------------------------------------------------------------------------
- * Statistics: per-task timing records and program-start reference
- * ------------------------------------------------------------------------- */
 typedef struct
 {
     int taskID;
     int coreIndex;
-    double assign_ms;  /* ms after prog_start when task was assigned */
-    double collect_ms; /* ms after prog_start when result was collected */
+    double assign_ms;
+    double collect_ms;
 } TaskRecord;
 
 extern struct timespec prog_start;
@@ -57,7 +54,6 @@ void showResults(void);
 void showStatistics(int total_tasks);
 void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int *numCores);
 
-/* Aliases so the test file's snake_case calls resolve to the implementation */
 #ifdef TESTING
 #define extract_bits extractBits
 #define format_task_message formatTaskMessage

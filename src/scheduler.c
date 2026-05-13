@@ -14,7 +14,6 @@ int *currentTask = NULL;
 int **resultsPerCore = NULL;
 int *resultCountPerCore = NULL;
 
-/* Statistics */
 struct timespec prog_start;
 TaskRecord *taskLog = NULL;
 
