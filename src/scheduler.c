@@ -18,9 +18,6 @@ SchedulingPolicy g_policy = POLICY_FIFO;
 int g_rr_next = 0;
 TaskQueue g_queue = {NULL, 0, 0, 0, 0};
 
-/* -------------------------------------------------------------------------
- * Queue implementation
- * ---------------------------------------------------------------------- */
 void initQueue(TaskQueue *q, int capacity)
 {
 	q->tasks = malloc((size_t)capacity * sizeof(Task));
@@ -181,7 +178,7 @@ void runCore(int coreIndex)
 		parseTaskMessage(buffer, &taskID, &n);
 		printf("Core %d received task %d, we are extracting %d bits\n", coreIndex, taskID, n);
 		fflush(stdout);
-		no_interrupt_sleep(1);
+		no_interrupt_sleep(rand() % 3 + 1);
 		int result = extractBits(taskID, n);
 		printf("Core %d finished task %d, result = %d \n", coreIndex, taskID, result);
 		fflush(stdout);
@@ -380,6 +377,13 @@ int main(int argc, char *argv[])
 		createPipesForCore(i);
 	}
 
+	taskLog = malloc((size_t)total_tasks * sizeof(TaskRecord));
+	if (!taskLog)
+	{
+		fprintf(stderr, "malloc failed\n");
+		exit(1);
+	}
+
 	for (int i = 0; i < NUM_CORES; i++)
 	{
 		pid_t pid = fork();
@@ -436,6 +440,7 @@ int main(int argc, char *argv[])
 		close(coreToMain[i][0]);
 	}
 	showResults();
+	showStatistics(total_tasks);
 	for (int i = 0; i < NUM_CORES; i++)
 	{
 		free(resultsPerCore[i]);
