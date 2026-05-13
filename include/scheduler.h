@@ -25,6 +25,17 @@ extern int **resultsPerCore;
 extern int *resultCountPerCore;
 
 /* -------------------------------------------------------------------------
+ * Task type
+ * ---------------------------------------------------------------------- */
+typedef enum
+{
+    TASK_EXTRACT_BITS = 0,
+    TASK_POPCOUNT = 1,
+    TASK_PARITY = 2,
+    TASK_BIT_REVERSE = 3
+} TaskType;
+
+/* -------------------------------------------------------------------------
  * Scheduling policy
  * ---------------------------------------------------------------------- */
 typedef enum
@@ -43,8 +54,9 @@ extern int g_rr_next; /* round-robin cursor */
 typedef struct
 {
     int taskID;
-    int n;        /* number of bits to extract (pre-assigned) */
-    int priority; /* lower value = higher priority; used by POLICY_PRIORITY */
+    int n;         /* number of bits to extract (pre-assigned) */
+    int priority;  /* lower value = higher priority; used by POLICY_PRIORITY */
+    TaskType type; /* compute operation to perform */
 } Task;
 
 /* -------------------------------------------------------------------------
@@ -77,8 +89,11 @@ void signalHandlerCore(int sig, siginfo_t *info, void *ucontext);
 void registerSignalHandler(int coreIndex);
 void runCore(int coreIndex);
 int extractBits(int taskID, int n);
-void parseTaskMessage(char *message, int *taskIdOut, int *n);
-void formatTaskMessage(char *buffer, int size, int taskID, int n);
+int popcount(int x);
+int parity(int x);
+int reverseBits(int x, int bits);
+void parseTaskMessage(char *message, int *taskIdOut, int *n, int *typeOut);
+void formatTaskMessage(char *buffer, int size, int taskID, int n, int type);
 int findIdleCore(void);
 void assignTaskToCore(int coreIndex, Task t);
 void collectResult(int coreIndex);
@@ -99,6 +114,9 @@ void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
 #define enqueue_task enqueue
 #define dequeue_task dequeue
 #define free_queue freeQueue
+#define popcount_bits popcount
+#define parity_bits parity
+#define reverse_bits reverseBits
 #endif
 
 #endif

@@ -160,14 +160,43 @@ int extractBits(int taskID, int n)
 	return taskID & ((1 << n) - 1);
 }
 
-void formatTaskMessage(char *buffer, int size, int taskID, int n)
+int popcount(int x)
 {
-	snprintf(buffer, size, "%d_%d", taskID, n);
+	int count = 0;
+	unsigned int v = (unsigned int)x;
+	while (v)
+	{
+		count += (int)(v & 1u);
+		v >>= 1;
+	}
+	return count;
 }
 
-void parseTaskMessage(char *message, int *taskIdOut, int *n)
+int parity(int x)
 {
-	sscanf(message, "%d_%d", taskIdOut, n);
+	return popcount(x) & 1;
+}
+
+int reverseBits(int x, int bits)
+{
+	unsigned int v = (unsigned int)x;
+	unsigned int result = 0;
+	for (int i = 0; i < bits; i++)
+	{
+		result = (result << 1) | (v & 1u);
+		v >>= 1;
+	}
+	return (int)result;
+}
+
+void formatTaskMessage(char *buffer, int size, int taskID, int n, int type)
+{
+	snprintf(buffer, size, "%d_%d_%d", taskID, n, type);
+}
+
+void parseTaskMessage(char *message, int *taskIdOut, int *n, int *typeOut)
+{
+	sscanf(message, "%d_%d_%d", taskIdOut, n, typeOut);
 }
 
 void runCore(int coreIndex)
@@ -176,19 +205,35 @@ void runCore(int coreIndex)
 	ssize_t bytes;
 	while ((bytes = read(mainToCore[coreIndex][0], buffer, sizeof(buffer))) > 0)
 	{
-		int taskID;
-		int n;
-		parseTaskMessage(buffer, &taskID, &n);
-		printf("Core %d received task %d, we are extracting %d bits\n", coreIndex, taskID, n);
+		int taskID, n, type;
+		parseTaskMessage(buffer, &taskID, &n, &type);
+		const char *type_names[] = {"extract_bits", "popcount", "parity", "reverse_bits"};
+		printf("Core %d received task %d (%s, n=%d)\n",
+			   coreIndex, taskID, type_names[type & 3], n);
 		fflush(stdout);
 		no_interrupt_sleep(1);
-		int result = extractBits(taskID, n);
-		printf("Core %d finished task %d, result = %d \n", coreIndex, taskID, result);
+		int result;
+		switch (type)
+		{
+		case TASK_POPCOUNT:
+			result = popcount(taskID);
+			break;
+		case TASK_PARITY:
+			result = parity(taskID);
+			break;
+		case TASK_BIT_REVERSE:
+			result = reverseBits(taskID, n);
+			break;
+		default:
+			result = extractBits(taskID, n);
+			break;
+		}
+		printf("Core %d finished task %d, result = %d\n", coreIndex, taskID, result);
 		fflush(stdout);
 		write(coreToMain[coreIndex][1], &result, sizeof(int));
 		kill(main_pid, SIGRTMIN + coreIndex);
 	}
-	printf("Core %d 's pipe is now closed\n", coreIndex);
+	printf("Core %d's pipe is now closed\n", coreIndex);
 	fflush(stdout);
 	close(mainToCore[coreIndex][0]);
 	close(coreToMain[coreIndex][1]);
@@ -223,8 +268,9 @@ int findIdleCore(void)
 void assignTaskToCore(int coreIndex, Task t)
 {
 	char buffer[64];
-	formatTaskMessage(buffer, sizeof(buffer), t.taskID, t.n);
-	printf("Assigning task %d (priority %d) to core %d\n", t.taskID, t.priority, coreIndex);
+	formatTaskMessage(buffer, sizeof(buffer), t.taskID, t.n, (int)t.type);
+	printf("Assigning task %d (type %d, priority %d) to core %d\n",
+	       t.taskID, (int)t.type, t.priority, coreIndex);
 	fflush(stdout);
 	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
 	isCoreIdle[coreIndex] = 0;
@@ -369,9 +415,10 @@ int main(int argc, char *argv[])
 	for (int i = 0; i < total_tasks; i++)
 	{
 		Task t;
-		t.taskID = i;
-		t.n = rand() % max_bits + 1;
+		t.taskID   = i;
+		t.n        = rand() % max_bits + 1;
 		t.priority = rand() % 10;
+		t.type     = (TaskType)(rand() % 4);
 		enqueue(&g_queue, t);
 	}
 
