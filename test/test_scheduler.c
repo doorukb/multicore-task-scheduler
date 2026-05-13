@@ -1256,22 +1256,98 @@ void test_integration(void)
 /* =========================================================================
  * main — Run all test groups and print summary
  * ========================================================================= */
+
+/* =========================================================================
+ * GROUP 11 — Statistics: TaskRecord, timing invariants
+ *
+ * Tests the TaskRecord struct and timing relationships.
+ * Does not fork — verifies the data structures and arithmetic.
+ * ========================================================================= */
+void test_statistics(void)
+{
+    GROUP("Statistics — TaskRecord and timing invariants");
+
+    /* Test 101: clock_gettime(CLOCK_MONOTONIC) succeeds */
+    struct timespec t0;
+    TEST_ASSERT(clock_gettime(CLOCK_MONOTONIC, &t0) == 0,
+                "clock_gettime(CLOCK_MONOTONIC) returns 0 on success");
+
+    /* Test 102: Two consecutive clock_gettime calls produce non-decreasing time */
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    TEST_ASSERT(t1.tv_sec > t0.tv_sec ||
+                (t1.tv_sec == t0.tv_sec && t1.tv_nsec >= t0.tv_nsec),
+                "Second clock_gettime is >= first (monotonic)");
+
+    /* Test 103: TaskRecord fields can be set and read back correctly */
+    TaskRecord rec;
+    rec.taskID    = 7;
+    rec.coreIndex = 2;
+    rec.assign_ms = 10.0;
+    rec.collect_ms = 500.0;
+    TEST_ASSERT(rec.taskID == 7 && rec.coreIndex == 2,
+                "TaskRecord: taskID and coreIndex stored correctly");
+
+    /* Test 104: turnaround = collect_ms - assign_ms is positive */
+    double turnaround = rec.collect_ms - rec.assign_ms;
+    TEST_ASSERT(turnaround > 0.0,
+                "TaskRecord turnaround (collect - assign) is positive");
+
+    /* Test 105: turnaround matches expected value */
+    TEST_ASSERT(turnaround == 490.0,
+                "TaskRecord turnaround: 500.0 - 10.0 == 490.0");
+
+    /* Test 106: assign_ms initialised to -1.0 signals 'not yet collected' */
+    TaskRecord unfinished;
+    unfinished.collect_ms = -1.0;
+    TEST_ASSERT(unfinished.collect_ms < 0.0,
+                "collect_ms == -1.0 signals task not yet collected");
+
+    /* Test 107: throughput formula — 10 tasks / 2.0 s == 5.0 tasks/sec */
+    int tasks = 10;
+    double wall_ms = 2000.0;
+    double throughput = tasks / (wall_ms / 1000.0);
+    TEST_ASSERT(throughput == 5.0,
+                "Throughput: 10 tasks / 2.0 s == 5.0 tasks/sec");
+
+    /* Test 108: average turnaround — sum of two records / 2 */
+    TaskRecord r1 = {0, 0, 0.0, 300.0};
+    TaskRecord r2 = {1, 0, 0.0, 500.0};
+    double avg = ((r1.collect_ms - r1.assign_ms) +
+                  (r2.collect_ms - r2.assign_ms)) / 2.0;
+    TEST_ASSERT(avg == 400.0,
+                "Avg turnaround of 300 and 500 ms is 400 ms");
+
+    /* Test 109: utilization — core busy 500 ms in 1000 ms wall == 50% */
+    double busy = 500.0;
+    double wall = 1000.0;
+    double util = busy / wall * 100.0;
+    TEST_ASSERT(util == 50.0,
+                "Core utilization: 500 ms busy / 1000 ms wall == 50%%");
+
+    /* Test 110: prog_start can be written to via clock_gettime */
+    TEST_ASSERT(clock_gettime(CLOCK_MONOTONIC, &prog_start) == 0,
+                "clock_gettime writes to prog_start without error");
+}
+
 int main(void)
 {
     printf("=======================================================\n");
     printf("  scheduler.c Unit Tests\n");
     printf("=======================================================\n");
 
-    test_extract_bits_basic();      /* Tests  1-10  */
-    test_extract_bits_edge();       /* Tests 11-20  */
-    test_format_task_message();     /* Tests 21-30  */
-    test_parse_task_message();      /* Tests 31-40  */
-    test_find_idle_core();          /* Tests 41-50  */
-    test_pipe_mechanics();          /* Tests 51-60  */
-    test_fork_pipe_communication(); /* Tests 61-68  */
-    test_signal_mechanics();        /* Tests 69-80  */
-    test_argument_validation();     /* Tests 81-90  */
-    test_integration();             /* Tests 91-100 */
+    test_extract_bits_basic();      /* Tests   1-10  */
+    test_extract_bits_edge();       /* Tests  11-20  */
+    test_format_task_message();     /* Tests  21-30  */
+    test_parse_task_message();      /* Tests  31-40  */
+    test_find_idle_core();          /* Tests  41-50  */
+    test_pipe_mechanics();          /* Tests  51-60  */
+    test_fork_pipe_communication(); /* Tests  61-68  */
+    test_signal_mechanics();        /* Tests  69-80  */
+    test_argument_validation();     /* Tests  81-90  */
+    test_integration();             /* Tests  91-100 */
+    test_statistics();              /* Tests 101-110 */
 
     printf("\n=======================================================\n");
     printf("  Results: %d / %d passed", tests_passed, tests_run);

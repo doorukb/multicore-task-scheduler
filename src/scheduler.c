@@ -14,6 +14,17 @@ int *currentTask = NULL;
 int **resultsPerCore = NULL;
 int *resultCountPerCore = NULL;
 
+struct timespec prog_start;
+TaskRecord *taskLog = NULL;
+
+static double ms_since(struct timespec t0)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (now.tv_sec - t0.tv_sec) * 1000.0 +
+		   (now.tv_nsec - t0.tv_nsec) / 1.0e6;
+}
+
 void no_interrupt_sleep(int sec)
 {
 	struct timespec req, rem;
@@ -109,7 +120,7 @@ void runCore(int coreIndex)
 		parseTaskMessage(buffer, &taskID, &n);
 		printf("Core %d received task %d, we are extracting %d bits\n", coreIndex, taskID, n);
 		fflush(stdout);
-		no_interrupt_sleep(1);
+		no_interrupt_sleep(rand() % 3 + 1);
 		int result = extractBits(taskID, n);
 		printf("Core %d finished task %d, result = %d \n", coreIndex, taskID, result);
 		fflush(stdout);
@@ -143,6 +154,13 @@ void assignTaskToCore(int coreIndex, int taskID, int maxBits)
 	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
 	isCoreIdle[coreIndex] = 0;
 	currentTask[coreIndex] = taskID;
+	if (taskLog)
+	{
+		taskLog[taskID].taskID = taskID;
+		taskLog[taskID].coreIndex = coreIndex;
+		taskLog[taskID].assign_ms = ms_since(prog_start);
+		taskLog[taskID].collect_ms = -1.0;
+	}
 }
 
 void collectResult(int coreIndex)
@@ -156,6 +174,9 @@ void collectResult(int coreIndex)
 
 	printf("Collected result %d for task %d from core %d \n", result, taskID, coreIndex);
 	fflush(stdout);
+
+	if (taskLog)
+		taskLog[taskID].collect_ms = ms_since(prog_start);
 
 	--msg_num_cores[coreIndex];
 	isCoreIdle[coreIndex] = 1;
@@ -195,6 +216,37 @@ void showResults(void)
 				printf(", %d", resultsPerCore[i][j]);
 		}
 		printf("\n");
+	}
+}
+
+void showStatistics(int total_tasks)
+{
+	double wall_ms = ms_since(prog_start);
+	printf("\n=== Execution Statistics ===\n");
+	printf("Total wall-clock time : %.2f ms\n", wall_ms);
+	printf("Throughput            : %.2f tasks/sec\n",
+		   total_tasks / (wall_ms / 1000.0));
+
+	double total_turnaround = 0.0;
+	for (int i = 0; i < total_tasks; i++)
+	{
+		double ta = taskLog[i].collect_ms - taskLog[i].assign_ms;
+		total_turnaround += ta;
+		printf("  Task %3d -> core %d : turnaround = %.2f ms\n",
+			   taskLog[i].taskID, taskLog[i].coreIndex, ta);
+	}
+	printf("Avg turnaround        : %.2f ms\n",
+		   total_turnaround / total_tasks);
+
+	for (int c = 0; c < NUM_CORES; c++)
+	{
+		double busy = 0.0;
+		for (int i = 0; i < total_tasks; i++)
+		{
+			if (taskLog[i].coreIndex == c)
+				busy += taskLog[i].collect_ms - taskLog[i].assign_ms;
+		}
+		printf("  Core %d utilization : %.1f%%\n", c, busy / wall_ms * 100.0);
 	}
 }
 
@@ -269,6 +321,13 @@ int main(int argc, char *argv[])
 		createPipesForCore(i);
 	}
 
+	taskLog = malloc((size_t)total_tasks * sizeof(TaskRecord));
+	if (!taskLog)
+	{
+		fprintf(stderr, "malloc failed\n");
+		exit(1);
+	}
+
 	for (int i = 0; i < NUM_CORES; i++)
 	{
 		pid_t pid = fork();
@@ -293,6 +352,8 @@ int main(int argc, char *argv[])
 	{
 		registerSignalHandler(i);
 	}
+
+	clock_gettime(CLOCK_MONOTONIC, &prog_start);
 
 	int total_tasks_assigned = 0;
 	int total_results_collected = 0;
@@ -325,6 +386,7 @@ int main(int argc, char *argv[])
 		close(coreToMain[i][0]);
 	}
 	showResults();
+	showStatistics(total_tasks);
 	for (int i = 0; i < NUM_CORES; i++)
 	{
 		free(resultsPerCore[i]);
@@ -337,6 +399,7 @@ int main(int argc, char *argv[])
 	free(isCoreIdle);
 	free(currentTask);
 	free(resultCountPerCore);
+	free(taskLog);
 	return 0;
 }
 #endif

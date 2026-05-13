@@ -24,6 +24,17 @@ extern int *currentTask;
 extern int **resultsPerCore;
 extern int *resultCountPerCore;
 
+typedef struct
+{
+    int taskID;
+    int coreIndex;
+    double assign_ms;
+    double collect_ms;
+} TaskRecord;
+
+extern struct timespec prog_start;
+extern TaskRecord *taskLog;
+
 void no_interrupt_sleep(int sec);
 void createPipesForCore(int coreIndex);
 void closeUnusedPipeEnds_child(int coreIndex);
@@ -40,9 +51,9 @@ void collectResult(int coreIndex);
 void closeWriteEnds(void);
 void reap(void);
 void showResults(void);
+void showStatistics(int total_tasks);
 void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int *numCores);
 
-/* Aliases so the test file's snake_case calls resolve to the implementation */
 #ifdef TESTING
 #define extract_bits extractBits
 #define format_task_message formatTaskMessage
