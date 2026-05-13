@@ -2,18 +2,17 @@
 #include <stdlib.h>
 #include <time.h>
 
-volatile sig_atomic_t msg_num_core0 = 0;
-volatile sig_atomic_t msg_num_core1 = 0;
-volatile sig_atomic_t msg_num_core2 = 0;
+int NUM_CORES = 0;
+volatile sig_atomic_t *msg_num_cores = NULL;
 
-int mainToCore[NUM_CORES][2];
-int coreToMain[NUM_CORES][2];
+int (*mainToCore)[2] = NULL;
+int (*coreToMain)[2] = NULL;
 pid_t main_pid;
-pid_t childProcessID[NUM_CORES];
-int isCoreIdle[NUM_CORES];
-int currentTask[NUM_CORES];
-int *resultsPerCore[NUM_CORES];
-int resultCountPerCore[NUM_CORES];
+pid_t *childProcessID = NULL;
+int *isCoreIdle = NULL;
+int *currentTask = NULL;
+int **resultsPerCore = NULL;
+int *resultCountPerCore = NULL;
 
 void no_interrupt_sleep(int sec)
 {
@@ -63,35 +62,20 @@ void closeUnusedPipeEnds_parent(int coreIndex)
 	close(coreToMain[coreIndex][1]);
 }
 
-void signalHandlerCore_0(int sig)
+void signalHandlerCore(int sig, siginfo_t *info, void *ucontext)
 {
-	(void)sig;
-	++msg_num_core0;
-}
-
-void signalHandlerCore_1(int sig)
-{
-	(void)sig;
-	++msg_num_core1;
-}
-
-void signalHandlerCore_2(int sig)
-{
-	(void)sig;
-	++msg_num_core2;
+	(void)info;
+	(void)ucontext;
+	int coreIndex = sig - SIGRTMIN;
+	msg_num_cores[coreIndex]++;
 }
 
 void registerSignalHandler(int coreIndex)
 {
 	struct sigaction sa;
-	if (coreIndex == 0)
-		sa.sa_handler = signalHandlerCore_0;
-	else if (coreIndex == 1)
-		sa.sa_handler = signalHandlerCore_1;
-	else
-		sa.sa_handler = signalHandlerCore_2;
+	sa.sa_sigaction = signalHandlerCore;
 	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = 0;
+	sa.sa_flags = SA_SIGINFO;
 	if (sigaction(SIGRTMIN + coreIndex, &sa, NULL) == -1)
 	{
 		perror("error : sigaction failed.\n");
@@ -173,12 +157,7 @@ void collectResult(int coreIndex)
 	printf("Collected result %d for task %d from core %d \n", result, taskID, coreIndex);
 	fflush(stdout);
 
-	if (coreIndex == 0)
-		--msg_num_core0;
-	else if (coreIndex == 1)
-		--msg_num_core1;
-	else
-		--msg_num_core2;
+	--msg_num_cores[coreIndex];
 	isCoreIdle[coreIndex] = 1;
 }
 
@@ -219,18 +198,25 @@ void showResults(void)
 	}
 }
 
-void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits)
+void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int *numCores)
 {
-	if (argc != 3)
+	if (argc != 4)
 	{
-		perror("Invalid input \n");
+		fprintf(stderr, "Usage: %s <num_tasks> <max_bits> <num_cores>\n", argv[0]);
 		exit(1);
 	}
 	*tasksDone = atoi(argv[1]);
 	*maxBits = atoi(argv[2]);
-	if (*tasksDone <= 0 || *maxBits <= 0)
+	*numCores = atoi(argv[3]);
+	if (*tasksDone <= 0 || *maxBits <= 0 || *numCores <= 0)
 	{
-		perror("Error \n");
+		fprintf(stderr, "Error: all arguments must be positive integers\n");
+		exit(1);
+	}
+	int maxRtSigs = SIGRTMAX - SIGRTMIN + 1;
+	if (*numCores > maxRtSigs)
+	{
+		fprintf(stderr, "Error: num_cores cannot exceed %d (available RT signals)\n", maxRtSigs);
 		exit(1);
 	}
 }
@@ -238,12 +224,29 @@ void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits)
 #ifndef TESTING
 int main(int argc, char *argv[])
 {
-
 	int total_tasks;
 	int max_bits;
-	validateArguments(argc, argv, &total_tasks, &max_bits);
+	int num_cores;
+	validateArguments(argc, argv, &total_tasks, &max_bits, &num_cores);
+	NUM_CORES = num_cores;
 	srand((unsigned int)time(NULL));
 	main_pid = getpid();
+
+	msg_num_cores = calloc(NUM_CORES, sizeof(sig_atomic_t));
+	mainToCore = malloc(NUM_CORES * sizeof(*mainToCore));
+	coreToMain = malloc(NUM_CORES * sizeof(*coreToMain));
+	childProcessID = malloc(NUM_CORES * sizeof(pid_t));
+	isCoreIdle = malloc(NUM_CORES * sizeof(int));
+	currentTask = malloc(NUM_CORES * sizeof(int));
+	resultsPerCore = malloc(NUM_CORES * sizeof(int *));
+	resultCountPerCore = malloc(NUM_CORES * sizeof(int));
+
+	if (!msg_num_cores || !mainToCore || !coreToMain || !childProcessID ||
+		!isCoreIdle || !currentTask || !resultsPerCore || !resultCountPerCore)
+	{
+		fprintf(stderr, "malloc failed\n");
+		exit(1);
+	}
 
 	for (int i = 0; i < NUM_CORES; i++)
 	{
@@ -256,7 +259,7 @@ int main(int argc, char *argv[])
 		resultsPerCore[i] = malloc((size_t)total_tasks * sizeof(int));
 		if (!resultsPerCore[i])
 		{
-			printf("malloc failed \n");
+			fprintf(stderr, "malloc failed\n");
 			exit(1);
 		}
 	}
@@ -271,7 +274,7 @@ int main(int argc, char *argv[])
 		pid_t pid = fork();
 		if (pid == -1)
 		{
-			printf("fork failed \n");
+			fprintf(stderr, "fork failed\n");
 			exit(1);
 		}
 		else if (pid == 0)
@@ -296,20 +299,13 @@ int main(int argc, char *argv[])
 
 	while (total_results_collected < total_tasks)
 	{
-		if (msg_num_core0 > 0)
+		for (int i = 0; i < NUM_CORES; i++)
 		{
-			collectResult(0);
-			total_results_collected++;
-		}
-		if (msg_num_core1 > 0)
-		{
-			collectResult(1);
-			total_results_collected++;
-		}
-		if (msg_num_core2 > 0)
-		{
-			collectResult(2);
-			total_results_collected++;
+			if (msg_num_cores[i] > 0)
+			{
+				collectResult(i);
+				total_results_collected++;
+			}
 		}
 		if (total_tasks_assigned < total_tasks)
 		{
@@ -333,5 +329,14 @@ int main(int argc, char *argv[])
 	{
 		free(resultsPerCore[i]);
 	}
+	free(resultsPerCore);
+	free(msg_num_cores);
+	free(mainToCore);
+	free(coreToMain);
+	free(childProcessID);
+	free(isCoreIdle);
+	free(currentTask);
+	free(resultCountPerCore);
 	return 0;
 }
+#endif
