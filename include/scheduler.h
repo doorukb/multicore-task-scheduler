@@ -24,9 +24,6 @@ extern int *currentTask;
 extern int **resultsPerCore;
 extern int *resultCountPerCore;
 
-/* -------------------------------------------------------------------------
- * Task type
- * ---------------------------------------------------------------------- */
 typedef enum
 {
     TASK_EXTRACT_BITS = 0,
@@ -35,9 +32,6 @@ typedef enum
     TASK_BIT_REVERSE = 3
 } TaskType;
 
-/* -------------------------------------------------------------------------
- * Scheduling policy
- * ---------------------------------------------------------------------- */
 typedef enum
 {
     POLICY_FIFO,
@@ -48,20 +42,14 @@ typedef enum
 extern SchedulingPolicy g_policy;
 extern int g_rr_next; /* round-robin cursor */
 
-/* -------------------------------------------------------------------------
- * Task
- * ---------------------------------------------------------------------- */
 typedef struct
 {
     int taskID;
-    int n;         /* number of bits to extract (pre-assigned) */
-    int priority;  /* lower value = higher priority; used by POLICY_PRIORITY */
-    TaskType type; /* compute operation to perform */
+    int n;
+    int priority;
+    TaskType type;
 } Task;
 
-/* -------------------------------------------------------------------------
- * Task queue
- * ---------------------------------------------------------------------- */
 typedef struct
 {
     Task *tasks;
@@ -75,12 +63,9 @@ extern TaskQueue g_queue;
 
 void initQueue(TaskQueue *q, int capacity);
 void enqueue(TaskQueue *q, Task t);
-int dequeue(TaskQueue *q, Task *out); /* returns 1 on success, 0 if empty */
+int dequeue(TaskQueue *q, Task *out);
 void freeQueue(TaskQueue *q);
 
-/* -------------------------------------------------------------------------
- * Core / scheduler functions
- * ---------------------------------------------------------------------- */
 void no_interrupt_sleep(int sec);
 void createPipesForCore(int coreIndex);
 void closeUnusedPipeEnds_child(int coreIndex);
@@ -103,7 +88,6 @@ void showResults(void);
 void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
                        int *numCores, SchedulingPolicy *policy);
 
-/* Aliases so the test file's snake_case calls resolve to the implementation */
 #ifdef TESTING
 #define extract_bits extractBits
 #define format_task_message formatTaskMessage
