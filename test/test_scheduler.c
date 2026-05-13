@@ -185,58 +185,58 @@ void test_format_task_message(void)
     char buf[64];
 
     /* Test 21: Simple case, both single digits */
-    format_task_message(buf, sizeof(buf), 0, 1);
-    TEST_ASSERT(strcmp(buf, "0_1") == 0,
-                "format_task_message(0, 1) == \"0_1\"");
+    format_task_message(buf, sizeof(buf), 0, 1, 0);
+    TEST_ASSERT(strcmp(buf, "0_1_0") == 0,
+                "format_task_message(0, 1) == \"0_1_0\"");
 
     /* Test 22: task_id=5, n=3 */
-    format_task_message(buf, sizeof(buf), 5, 3);
-    TEST_ASSERT(strcmp(buf, "5_3") == 0,
-                "format_task_message(5, 3) == \"5_3\"");
+    format_task_message(buf, sizeof(buf), 5, 3, 0);
+    TEST_ASSERT(strcmp(buf, "5_3_0") == 0,
+                "format_task_message(5, 3) == \"5_3_0\"");
 
     /* Test 23: Two-digit task_id */
-    format_task_message(buf, sizeof(buf), 29, 4);
-    TEST_ASSERT(strcmp(buf, "29_4") == 0,
-                "format_task_message(29, 4) == \"29_4\"");
+    format_task_message(buf, sizeof(buf), 29, 4, 0);
+    TEST_ASSERT(strcmp(buf, "29_4_0") == 0,
+                "format_task_message(29, 4) == \"29_4_0\"");
 
     /* Test 24: Three-digit task_id */
-    format_task_message(buf, sizeof(buf), 100, 2);
-    TEST_ASSERT(strcmp(buf, "100_2") == 0,
-                "format_task_message(100, 2) == \"100_2\"");
+    format_task_message(buf, sizeof(buf), 100, 2, 0);
+    TEST_ASSERT(strcmp(buf, "100_2_0") == 0,
+                "format_task_message(100, 2) == \"100_2_0\"");
 
     /* Test 25: Two-digit n */
-    format_task_message(buf, sizeof(buf), 3, 16);
-    TEST_ASSERT(strcmp(buf, "3_16") == 0,
-                "format_task_message(3, 16) == \"3_16\"");
+    format_task_message(buf, sizeof(buf), 3, 16, 0);
+    TEST_ASSERT(strcmp(buf, "3_16_0") == 0,
+                "format_task_message(3, 16) == \"3_16_0\"");
 
     /* Test 26: Resulting string contains exactly one underscore */
-    format_task_message(buf, sizeof(buf), 7, 5);
+    format_task_message(buf, sizeof(buf), 7, 5, 0);
     int underscore_count = 0;
     for (int i = 0; buf[i] != '\0'; i++)
     {
         if (buf[i] == '_')
             underscore_count++;
     }
-    TEST_ASSERT(underscore_count == 1,
-                "format_task_message result contains exactly one underscore");
+    TEST_ASSERT(underscore_count == 2,
+                "format_task_message result contains exactly two underscores");
 
     /* Test 27: Result is null-terminated (strlen works without crash) */
-    format_task_message(buf, sizeof(buf), 42, 7);
+    format_task_message(buf, sizeof(buf), 42, 7, 0);
     TEST_ASSERT(strlen(buf) > 0,
                 "format_task_message result is non-empty and null-terminated");
 
     /* Test 28: Large task_id */
-    format_task_message(buf, sizeof(buf), 9999, 1);
-    TEST_ASSERT(strcmp(buf, "9999_1") == 0,
-                "format_task_message(9999, 1) == \"9999_1\"");
+    format_task_message(buf, sizeof(buf), 9999, 1, 0);
+    TEST_ASSERT(strcmp(buf, "9999_1_0") == 0,
+                "format_task_message(9999, 1) == \"9999_1_0\"");
 
     /* Test 29: task_id=0, n=32 */
-    format_task_message(buf, sizeof(buf), 0, 32);
-    TEST_ASSERT(strcmp(buf, "0_32") == 0,
-                "format_task_message(0, 32) == \"0_32\"");
+    format_task_message(buf, sizeof(buf), 0, 32, 0);
+    TEST_ASSERT(strcmp(buf, "0_32_0") == 0,
+                "format_task_message(0, 32) == \"0_32_0\"");
 
     /* Test 30: Output starts with the task_id digits */
-    format_task_message(buf, sizeof(buf), 15, 2);
+    format_task_message(buf, sizeof(buf), 15, 2, 0);
     TEST_ASSERT(buf[0] == '1' && buf[1] == '5',
                 "format_task_message(15, 2) starts with '15'");
 }
@@ -251,59 +251,59 @@ void test_parse_task_message(void)
 {
     GROUP("parse_task_message — String Parsing");
 
-    int task_id, n;
+    int task_id, n, dummy_type = 0;
 
     /* Test 31: Parse "0_1" */
-    parse_task_message("0_1", &task_id, &n);
+    parse_task_message("0_1", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 0 && n == 1,
                 "parse_task_message(\"0_1\") -> task_id=0, n=1");
 
     /* Test 32: Parse "5_3" */
-    parse_task_message("5_3", &task_id, &n);
+    parse_task_message("5_3", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 5 && n == 3,
                 "parse_task_message(\"5_3\") -> task_id=5, n=3");
 
     /* Test 33: Parse two-digit task_id "29_4" */
-    parse_task_message("29_4", &task_id, &n);
+    parse_task_message("29_4", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 29 && n == 4,
                 "parse_task_message(\"29_4\") -> task_id=29, n=4");
 
     /* Test 34: Parse three-digit task_id "100_2" */
-    parse_task_message("100_2", &task_id, &n);
+    parse_task_message("100_2", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 100 && n == 2,
                 "parse_task_message(\"100_2\") -> task_id=100, n=2");
 
     /* Test 35: Parse two-digit n "3_16" */
-    parse_task_message("3_16", &task_id, &n);
+    parse_task_message("3_16", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 3 && n == 16,
                 "parse_task_message(\"3_16\") -> task_id=3, n=16");
 
     /* Test 36: task_id component is correct (not swapped with n) */
-    parse_task_message("9_2", &task_id, &n);
+    parse_task_message("9_2", &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 9,
                 "parse_task_message(\"9_2\") -> task_id is 9, not 2");
 
     /* Test 37: n component is correct (not swapped with task_id) */
-    parse_task_message("9_2", &task_id, &n);
+    parse_task_message("9_2", &task_id, &n, &dummy_type);
     TEST_ASSERT(n == 2,
                 "parse_task_message(\"9_2\") -> n is 2, not 9");
 
     /* Test 38: Round-trip with format — task_id=42, n=7 */
     char buf[64];
-    format_task_message(buf, sizeof(buf), 42, 7);
-    parse_task_message(buf, &task_id, &n);
+    format_task_message(buf, sizeof(buf), 42, 7, 0);
+    parse_task_message(buf, &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 42 && n == 7,
                 "Round-trip format then parse: task_id=42, n=7 survives intact");
 
     /* Test 39: Round-trip with format — task_id=0, n=1 */
-    format_task_message(buf, sizeof(buf), 0, 1);
-    parse_task_message(buf, &task_id, &n);
+    format_task_message(buf, sizeof(buf), 0, 1, 0);
+    parse_task_message(buf, &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 0 && n == 1,
                 "Round-trip format then parse: task_id=0, n=1 survives intact");
 
     /* Test 40: Round-trip with large values — task_id=9999, n=32 */
-    format_task_message(buf, sizeof(buf), 9999, 32);
-    parse_task_message(buf, &task_id, &n);
+    format_task_message(buf, sizeof(buf), 9999, 32, 0);
+    parse_task_message(buf, &task_id, &n, &dummy_type);
     TEST_ASSERT(task_id == 9999 && n == 32,
                 "Round-trip format then parse: task_id=9999, n=32 survives intact");
 }
@@ -410,6 +410,7 @@ void test_pipe_mechanics(void)
     GROUP("Pipe Mechanics — Creation, Read, Write, EOF");
 
     int fd[2];
+    int dummy_type = 0;
 
     /* Test 51: pipe() returns 0 on success */
     TEST_ASSERT(pipe(fd) == 0,
@@ -492,12 +493,12 @@ void test_pipe_mechanics(void)
     /* Test 59: Task message string round-trips correctly through a pipe */
     pipe(fd);
     char send_buf[64];
-    format_task_message(send_buf, sizeof(send_buf), 7, 3);
+    format_task_message(send_buf, sizeof(send_buf), 7, 3, 0);
     write(fd[1], send_buf, strlen(send_buf) + 1);
     char recv_buf[64] = {0};
     read(fd[0], recv_buf, sizeof(recv_buf));
     int tid, nbits;
-    parse_task_message(recv_buf, &tid, &nbits);
+    parse_task_message(recv_buf, &tid, &nbits, &dummy_type);
     TEST_ASSERT(tid == 7 && nbits == 3,
                 "Task message round-trips through pipe: task_id=7, n=3 preserved");
     close(fd[0]);
@@ -521,6 +522,8 @@ void test_pipe_mechanics(void)
 void test_fork_pipe_communication(void)
 {
     GROUP("Fork + Pipe — Parent/Child Communication");
+
+    int dummy_type = 0;
 
     /* Test 61: Child writes integer, parent reads it */
     {
@@ -558,7 +561,7 @@ void test_fork_pipe_communication(void)
             char buf[64] = {0};
             read(fd[0], buf, sizeof(buf));
             int tid, n;
-            parse_task_message(buf, &tid, &n);
+            parse_task_message(buf, &tid, &n, &dummy_type);
             close(fd[0]);
             exit(tid * 10 + n); /* encode answer in exit code */
         }
@@ -566,7 +569,7 @@ void test_fork_pipe_communication(void)
         {
             close(fd[0]);
             char buf[64];
-            format_task_message(buf, sizeof(buf), 3, 2);
+            format_task_message(buf, sizeof(buf), 3, 2, 0);
             write(fd[1], buf, strlen(buf) + 1);
             close(fd[1]);
             int status;
@@ -591,7 +594,7 @@ void test_fork_pipe_communication(void)
             char buf[64] = {0};
             read(to_child[0], buf, sizeof(buf));
             int tid, n;
-            parse_task_message(buf, &tid, &n);
+            parse_task_message(buf, &tid, &n, &dummy_type);
             int result = extract_bits(tid, n);
             write(from_child[1], &result, sizeof(int));
             close(to_child[0]);
@@ -604,7 +607,7 @@ void test_fork_pipe_communication(void)
             close(to_child[0]);
             close(from_child[1]);
             char buf[64];
-            format_task_message(buf, sizeof(buf), 13, 3); /* expect 5 */
+            format_task_message(buf, sizeof(buf), 13, 3, 0); /* expect 5 */
             write(to_child[1], buf, strlen(buf) + 1);
             close(to_child[1]);
             int result = 0;
@@ -696,7 +699,7 @@ void test_fork_pipe_communication(void)
                 char buf[64] = {0};
                 read(to[i][0], buf, sizeof(buf));
                 int tid, n;
-                parse_task_message(buf, &tid, &n);
+                parse_task_message(buf, &tid, &n, &dummy_type);
                 int result = extract_bits(tid, n);
                 write(from[i][1], &result, sizeof(int));
                 close(to[i][0]);
@@ -722,7 +725,7 @@ void test_fork_pipe_communication(void)
         for (int i = 0; i < 3; i++)
         {
             char buf[64];
-            format_task_message(buf, sizeof(buf), task_ids[i], ns[i]);
+            format_task_message(buf, sizeof(buf), task_ids[i], ns[i], 0);
             write(to[i][1], buf, strlen(buf) + 1);
             close(to[i][1]);
         }
@@ -771,12 +774,12 @@ void test_fork_pipe_communication(void)
             close(from[1]);
             char buf[64];
             /* First task: 5_2 -> 1 */
-            format_task_message(buf, sizeof(buf), 5, 2);
+            format_task_message(buf, sizeof(buf), 5, 2, 0);
             write(to[1], buf, strlen(buf) + 1);
             int r1 = 0;
             read(from[0], &r1, sizeof(int));
             /* Second task: 7_3 -> 7 */
-            format_task_message(buf, sizeof(buf), 7, 3);
+            format_task_message(buf, sizeof(buf), 7, 3, 0);
             write(to[1], buf, strlen(buf) + 1);
             int r2 = 0;
             read(from[0], &r2, sizeof(int));
@@ -819,7 +822,7 @@ void test_fork_pipe_communication(void)
             for (int i = 0; i < 10; i++)
             {
                 char buf[64];
-                format_task_message(buf, sizeof(buf), i, 2);
+                format_task_message(buf, sizeof(buf), i, 2, 0);
                 write(to[1], buf, strlen(buf) + 1);
                 int result = 0;
                 read(from[0], &result, sizeof(int));
@@ -1039,6 +1042,8 @@ void test_integration(void)
 {
     GROUP("Integration — End-to-End Task Cycles");
 
+    int dummy_type = 0;
+
     /* Test 91: extract_bits result is consistent with manual bitmask */
     for (int tid = 0; tid < 16; tid++)
     {
@@ -1064,7 +1069,7 @@ void test_integration(void)
             int tid = rand() % 1000;
             int n = rand() % 31 + 1;
             char buf[64];
-            format_task_message(buf, sizeof(buf), tid, n);
+            format_task_message(buf, sizeof(buf), tid, n, 0);
             int out_tid, out_n;
             parse_task_message(buf, &out_tid, &out_n);
             if (out_tid != tid || out_n != n)
@@ -1090,7 +1095,7 @@ void test_integration(void)
             char buf[64] = {0};
             read(to[0], buf, sizeof(buf));
             int tid, n;
-            parse_task_message(buf, &tid, &n);
+            parse_task_message(buf, &tid, &n, &dummy_type);
             int result = extract_bits(tid, n);
             write(from[1], &result, sizeof(int));
             close(to[0]);
@@ -1102,7 +1107,7 @@ void test_integration(void)
             close(to[0]);
             close(from[1]);
             char buf[64];
-            format_task_message(buf, sizeof(buf), 6, 2); /* expect 6 & 3 = 2 */
+            format_task_message(buf, sizeof(buf), 6, 2, 0); /* expect 6 & 3 = 2 */
             write(to[1], buf, strlen(buf) + 1);
             int result = 0;
             read(from[0], &result, sizeof(int));
@@ -1254,6 +1259,60 @@ void test_integration(void)
 }
 
 /* =========================================================================
+ * GROUP 12 — Task Types: popcount, parity, reverseBits, extractBits
+ *
+ * Tests each compute function in isolation.
+ * ========================================================================= */
+void test_task_types(void)
+{
+    GROUP("Task Types — popcount");
+
+    /* Test 113: popcount(0) == 0 */
+    TEST_ASSERT(popcount_bits(0) == 0,
+                "popcount(0) == 0");
+
+    /* Test 114: popcount(1) == 1 */
+    TEST_ASSERT(popcount_bits(1) == 1,
+                "popcount(1) == 1");
+
+    /* Test 115: popcount(7) == 3  (binary 111) */
+    TEST_ASSERT(popcount_bits(7) == 3,
+                "popcount(7) == 3  [binary 111]");
+
+    /* Test 116: popcount(255) == 8 */
+    TEST_ASSERT(popcount_bits(255) == 8,
+                "popcount(255) == 8  [all 8 bits set]");
+
+    GROUP("Task Types — parity");
+
+    /* Test 117: parity(0) == 0 (even number of set bits) */
+    TEST_ASSERT(parity_bits(0) == 0,
+                "parity(0) == 0  [0 bits set, even]");
+
+    /* Test 118: parity(1) == 1 (odd) */
+    TEST_ASSERT(parity_bits(1) == 1,
+                "parity(1) == 1  [1 bit set, odd]");
+
+    /* Test 119: parity(3) == 0  (binary 11 — two bits set) */
+    TEST_ASSERT(parity_bits(3) == 0,
+                "parity(3) == 0  [binary 11, two bits set, even]");
+
+    /* Test 120: parity(7) == 1  (binary 111 — three bits set) */
+    TEST_ASSERT(parity_bits(7) == 1,
+                "parity(7) == 1  [binary 111, three bits set, odd]");
+
+    GROUP("Task Types — reverseBits");
+
+    /* Test 121: reverseBits(1, 4) == 8  (0001 reversed in 4 bits = 1000) */
+    TEST_ASSERT(reverse_bits(1, 4) == 8,
+                "reverseBits(1, 4) == 8  [0001 reversed in 4 bits = 1000]");
+
+    /* Test 122: reverseBits(6, 4) == 6  (0110 reversed in 4 bits = 0110) */
+    TEST_ASSERT(reverse_bits(6, 4) == 6,
+                "reverseBits(6, 4) == 6  [0110 reversed in 4 bits = 0110]");
+}
+
+/* =========================================================================
  * main — Run all test groups and print summary
  * ========================================================================= */
 
@@ -1379,6 +1438,7 @@ int main(void)
     test_argument_validation();     /* Tests  81-90  */
     test_integration();             /* Tests  91-100 */
     test_task_queue();              /* Tests 101-112 */
+    test_task_types();              /* Tests 113-122 */
 
     printf("\n=======================================================\n");
     printf("  Results: %d / %d passed", tests_passed, tests_run);
