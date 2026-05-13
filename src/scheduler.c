@@ -14,15 +14,73 @@ int *currentTask = NULL;
 int **resultsPerCore = NULL;
 int *resultCountPerCore = NULL;
 
-struct timespec prog_start;
-TaskRecord *taskLog = NULL;
+SchedulingPolicy g_policy = POLICY_FIFO;
+int g_rr_next = 0;
+TaskQueue g_queue = {NULL, 0, 0, 0, 0};
 
-static double ms_since(struct timespec t0)
+void initQueue(TaskQueue *q, int capacity)
 {
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	return (now.tv_sec - t0.tv_sec) * 1000.0 +
-		   (now.tv_nsec - t0.tv_nsec) / 1.0e6;
+	q->tasks = malloc((size_t)capacity * sizeof(Task));
+	q->head = 0;
+	q->tail = 0;
+	q->count = 0;
+	q->capacity = capacity;
+}
+
+void enqueue(TaskQueue *q, Task t)
+{
+	q->tasks[q->tail] = t;
+	q->tail = (q->tail + 1) % q->capacity;
+	q->count++;
+}
+
+int dequeue(TaskQueue *q, Task *out)
+{
+	if (q->count == 0)
+		return 0;
+
+	if (g_policy == POLICY_PRIORITY)
+	{
+		/* Find the task with the lowest priority value (highest priority) */
+		int best = q->head;
+		int idx = (q->head + 1) % q->capacity;
+		for (int i = 1; i < q->count; i++)
+		{
+			if (q->tasks[idx].priority < q->tasks[best].priority)
+				best = idx;
+			idx = (idx + 1) % q->capacity;
+		}
+		*out = q->tasks[best];
+		/* Shift remaining elements to fill the gap */
+		int cur = best;
+		int next = (best + 1) % q->capacity;
+		for (int i = 0; i < q->count - 1; i++)
+		{
+			q->tasks[cur] = q->tasks[next];
+			cur = (cur + 1) % q->capacity;
+			next = (next + 1) % q->capacity;
+		}
+		q->tail = (q->tail - 1 + q->capacity) % q->capacity;
+	}
+	else
+	{
+		/* FIFO and ROUND_ROBIN both take from the head */
+		*out = q->tasks[q->head];
+		q->head = (q->head + 1) % q->capacity;
+	}
+
+	q->count--;
+	return 1;
+}
+
+void freeQueue(TaskQueue *q)
+{
+	free(q->tasks);
+	q->tasks = NULL;
+	q->head = 0;
+	q->tail = 0;
+	q->count = 0;
+	q->capacity = 0;
 }
 
 void no_interrupt_sleep(int sec)
@@ -136,6 +194,21 @@ void runCore(int coreIndex)
 
 int findIdleCore(void)
 {
+	if (g_policy == POLICY_ROUND_ROBIN)
+	{
+		/* Scan starting from the round-robin cursor, wrap around */
+		for (int i = 0; i < NUM_CORES; i++)
+		{
+			int idx = (g_rr_next + i) % NUM_CORES;
+			if (isCoreIdle[idx])
+			{
+				g_rr_next = (idx + 1) % NUM_CORES;
+				return idx;
+			}
+		}
+		return -1;
+	}
+	/* FIFO and PRIORITY: plain first-idle scan */
 	for (int i = 0; i < NUM_CORES; i++)
 	{
 		if (isCoreIdle[i])
@@ -144,23 +217,15 @@ int findIdleCore(void)
 	return -1;
 }
 
-void assignTaskToCore(int coreIndex, int taskID, int maxBits)
+void assignTaskToCore(int coreIndex, Task t)
 {
-	int n = rand() % maxBits + 1;
 	char buffer[64];
-	formatTaskMessage(buffer, sizeof(buffer), taskID, n);
-	printf("Assigning task %d to core %d \n", taskID, coreIndex);
+	formatTaskMessage(buffer, sizeof(buffer), t.taskID, t.n);
+	printf("Assigning task %d (priority %d) to core %d\n", t.taskID, t.priority, coreIndex);
 	fflush(stdout);
 	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
 	isCoreIdle[coreIndex] = 0;
-	currentTask[coreIndex] = taskID;
-	if (taskLog)
-	{
-		taskLog[taskID].taskID = taskID;
-		taskLog[taskID].coreIndex = coreIndex;
-		taskLog[taskID].assign_ms = ms_since(prog_start);
-		taskLog[taskID].collect_ms = -1.0;
-	}
+	currentTask[coreIndex] = t.taskID;
 }
 
 void collectResult(int coreIndex)
@@ -174,9 +239,6 @@ void collectResult(int coreIndex)
 
 	printf("Collected result %d for task %d from core %d \n", result, taskID, coreIndex);
 	fflush(stdout);
-
-	if (taskLog)
-		taskLog[taskID].collect_ms = ms_since(prog_start);
 
 	--msg_num_cores[coreIndex];
 	isCoreIdle[coreIndex] = 1;
@@ -219,42 +281,15 @@ void showResults(void)
 	}
 }
 
-void showStatistics(int total_tasks)
+void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
+					   int *numCores, SchedulingPolicy *policy)
 {
-	double wall_ms = ms_since(prog_start);
-	printf("\n=== Execution Statistics ===\n");
-	printf("Total wall-clock time : %.2f ms\n", wall_ms);
-	printf("Throughput            : %.2f tasks/sec\n",
-		   total_tasks / (wall_ms / 1000.0));
-
-	double total_turnaround = 0.0;
-	for (int i = 0; i < total_tasks; i++)
+	if (argc != 5)
 	{
-		double ta = taskLog[i].collect_ms - taskLog[i].assign_ms;
-		total_turnaround += ta;
-		printf("  Task %3d -> core %d : turnaround = %.2f ms\n",
-			   taskLog[i].taskID, taskLog[i].coreIndex, ta);
-	}
-	printf("Avg turnaround        : %.2f ms\n",
-		   total_turnaround / total_tasks);
-
-	for (int c = 0; c < NUM_CORES; c++)
-	{
-		double busy = 0.0;
-		for (int i = 0; i < total_tasks; i++)
-		{
-			if (taskLog[i].coreIndex == c)
-				busy += taskLog[i].collect_ms - taskLog[i].assign_ms;
-		}
-		printf("  Core %d utilization : %.1f%%\n", c, busy / wall_ms * 100.0);
-	}
-}
-
-void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int *numCores)
-{
-	if (argc != 4)
-	{
-		fprintf(stderr, "Usage: %s <num_tasks> <max_bits> <num_cores>\n", argv[0]);
+		fprintf(stderr,
+				"Usage: %s <num_tasks> <max_bits> <num_cores> <policy>\n"
+				"  policy: fifo | priority | rr\n",
+				argv[0]);
 		exit(1);
 	}
 	*tasksDone = atoi(argv[1]);
@@ -262,7 +297,7 @@ void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int
 	*numCores = atoi(argv[3]);
 	if (*tasksDone <= 0 || *maxBits <= 0 || *numCores <= 0)
 	{
-		fprintf(stderr, "Error: all arguments must be positive integers\n");
+		fprintf(stderr, "Error: num_tasks, max_bits, and num_cores must be positive integers\n");
 		exit(1);
 	}
 	int maxRtSigs = SIGRTMAX - SIGRTMIN + 1;
@@ -271,6 +306,12 @@ void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int
 		fprintf(stderr, "Error: num_cores cannot exceed %d (available RT signals)\n", maxRtSigs);
 		exit(1);
 	}
+	if (strcmp(argv[4], "priority") == 0)
+		*policy = POLICY_PRIORITY;
+	else if (strcmp(argv[4], "rr") == 0)
+		*policy = POLICY_ROUND_ROBIN;
+	else
+		*policy = POLICY_FIFO;
 }
 
 #ifndef TESTING
@@ -279,8 +320,10 @@ int main(int argc, char *argv[])
 	int total_tasks;
 	int max_bits;
 	int num_cores;
-	validateArguments(argc, argv, &total_tasks, &max_bits, &num_cores);
+	SchedulingPolicy policy;
+	validateArguments(argc, argv, &total_tasks, &max_bits, &num_cores, &policy);
 	NUM_CORES = num_cores;
+	g_policy = policy;
 	srand((unsigned int)time(NULL));
 	main_pid = getpid();
 
@@ -314,6 +357,19 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "malloc failed\n");
 			exit(1);
 		}
+	}
+
+	/* Populate the task queue before any forking */
+	initQueue(&g_queue, total_tasks);
+	const char *policy_name[] = {"FIFO", "PRIORITY", "ROUND_ROBIN"};
+	printf("Scheduling policy: %s\n\n", policy_name[g_policy]);
+	for (int i = 0; i < total_tasks; i++)
+	{
+		Task t;
+		t.taskID = i;
+		t.n = rand() % max_bits + 1;
+		t.priority = rand() % 10;
+		enqueue(&g_queue, t);
 	}
 
 	for (int i = 0; i < NUM_CORES; i++)
@@ -353,9 +409,6 @@ int main(int argc, char *argv[])
 		registerSignalHandler(i);
 	}
 
-	clock_gettime(CLOCK_MONOTONIC, &prog_start);
-
-	int total_tasks_assigned = 0;
 	int total_results_collected = 0;
 
 	while (total_results_collected < total_tasks)
@@ -368,13 +421,14 @@ int main(int argc, char *argv[])
 				total_results_collected++;
 			}
 		}
-		if (total_tasks_assigned < total_tasks)
+		if (g_queue.count > 0)
 		{
 			int idle = findIdleCore();
 			if (idle != -1)
 			{
-				assignTaskToCore(idle, total_tasks_assigned, max_bits);
-				total_tasks_assigned++;
+				Task t;
+				dequeue(&g_queue, &t);
+				assignTaskToCore(idle, t);
 			}
 		}
 	}
@@ -399,7 +453,7 @@ int main(int argc, char *argv[])
 	free(isCoreIdle);
 	free(currentTask);
 	free(resultCountPerCore);
-	free(taskLog);
+	freeQueue(&g_queue);
 	return 0;
 }
 #endif

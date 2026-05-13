@@ -24,16 +24,38 @@ extern int *currentTask;
 extern int **resultsPerCore;
 extern int *resultCountPerCore;
 
+typedef enum
+{
+    POLICY_FIFO,
+    POLICY_PRIORITY,
+    POLICY_ROUND_ROBIN
+} SchedulingPolicy;
+
+extern SchedulingPolicy g_policy;
+extern int g_rr_next; /* round-robin cursor */
+
 typedef struct
 {
     int taskID;
-    int coreIndex;
-    double assign_ms;
-    double collect_ms;
-} TaskRecord;
+    int n;
+    int priority;
+} Task;
 
-extern struct timespec prog_start;
-extern TaskRecord *taskLog;
+typedef struct
+{
+    Task *tasks;
+    int head;
+    int tail;
+    int count;
+    int capacity;
+} TaskQueue;
+
+extern TaskQueue g_queue;
+
+void initQueue(TaskQueue *q, int capacity);
+void enqueue(TaskQueue *q, Task t);
+int dequeue(TaskQueue *q, Task *out);
+void freeQueue(TaskQueue *q);
 
 void no_interrupt_sleep(int sec);
 void createPipesForCore(int coreIndex);
@@ -46,13 +68,13 @@ int extractBits(int taskID, int n);
 void parseTaskMessage(char *message, int *taskIdOut, int *n);
 void formatTaskMessage(char *buffer, int size, int taskID, int n);
 int findIdleCore(void);
-void assignTaskToCore(int coreIndex, int taskID, int maxBits);
+void assignTaskToCore(int coreIndex, Task t);
 void collectResult(int coreIndex);
 void closeWriteEnds(void);
 void reap(void);
 void showResults(void);
-void showStatistics(int total_tasks);
-void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int *numCores);
+void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
+                       int *numCores, SchedulingPolicy *policy);
 
 #ifdef TESTING
 #define extract_bits extractBits
@@ -60,6 +82,10 @@ void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits, int
 #define parse_task_message parseTaskMessage
 #define find_idle_core findIdleCore
 #define core_is_idle isCoreIdle
+#define init_queue initQueue
+#define enqueue_task enqueue
+#define dequeue_task dequeue
+#define free_queue freeQueue
 #endif
 
 #endif

@@ -1258,77 +1258,108 @@ void test_integration(void)
  * ========================================================================= */
 
 /* =========================================================================
- * GROUP 11 — Statistics: TaskRecord, timing invariants
+ * GROUP 11 — Task Queue: FIFO, Priority, and Round-Robin
  *
- * Tests the TaskRecord struct and timing relationships.
- * Does not fork — verifies the data structures and arithmetic.
+ * Tests initQueue, enqueue, dequeue under each scheduling policy.
+ * Pure logic tests — no forking or pipes needed.
  * ========================================================================= */
-void test_statistics(void)
+void test_task_queue(void)
 {
-    GROUP("Statistics — TaskRecord and timing invariants");
+    GROUP("Task Queue — FIFO ordering");
 
-    /* Test 101: clock_gettime(CLOCK_MONOTONIC) succeeds */
-    struct timespec t0;
-    TEST_ASSERT(clock_gettime(CLOCK_MONOTONIC, &t0) == 0,
-                "clock_gettime(CLOCK_MONOTONIC) returns 0 on success");
+    TaskQueue q;
+    Task out;
 
-    /* Test 102: Two consecutive clock_gettime calls produce non-decreasing time */
-    struct timespec t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    TEST_ASSERT(t1.tv_sec > t0.tv_sec ||
-                (t1.tv_sec == t0.tv_sec && t1.tv_nsec >= t0.tv_nsec),
-                "Second clock_gettime is >= first (monotonic)");
+    /* Test 101: initQueue creates an empty queue */
+    init_queue(&q, 10);
+    TEST_ASSERT(q.count == 0,
+                "initQueue: count is 0 after init");
 
-    /* Test 103: TaskRecord fields can be set and read back correctly */
-    TaskRecord rec;
-    rec.taskID    = 7;
-    rec.coreIndex = 2;
-    rec.assign_ms = 10.0;
-    rec.collect_ms = 500.0;
-    TEST_ASSERT(rec.taskID == 7 && rec.coreIndex == 2,
-                "TaskRecord: taskID and coreIndex stored correctly");
+    /* Test 102: dequeue on empty queue returns 0 */
+    g_policy = POLICY_FIFO;
+    TEST_ASSERT(dequeue_task(&q, &out) == 0,
+                "dequeue on empty queue returns 0");
 
-    /* Test 104: turnaround = collect_ms - assign_ms is positive */
-    double turnaround = rec.collect_ms - rec.assign_ms;
-    TEST_ASSERT(turnaround > 0.0,
-                "TaskRecord turnaround (collect - assign) is positive");
+    /* Test 103: enqueue increases count */
+    Task t1 = {.taskID = 0, .n = 1, .priority = 5};
+    enqueue_task(&q, t1);
+    TEST_ASSERT(q.count == 1,
+                "enqueue: count becomes 1 after one enqueue");
 
-    /* Test 105: turnaround matches expected value */
-    TEST_ASSERT(turnaround == 490.0,
-                "TaskRecord turnaround: 500.0 - 10.0 == 490.0");
+    /* Test 104: FIFO — first enqueued is first dequeued */
+    Task t2 = {.taskID = 1, .n = 2, .priority = 3};
+    Task t3 = {.taskID = 2, .n = 3, .priority = 7};
+    enqueue_task(&q, t2);
+    enqueue_task(&q, t3);
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 0,
+                "FIFO: first dequeued task is the first enqueued (taskID=0)");
 
-    /* Test 106: assign_ms initialised to -1.0 signals 'not yet collected' */
-    TaskRecord unfinished;
-    unfinished.collect_ms = -1.0;
-    TEST_ASSERT(unfinished.collect_ms < 0.0,
-                "collect_ms == -1.0 signals task not yet collected");
+    /* Test 105: FIFO — second dequeue gives second enqueued task */
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 1,
+                "FIFO: second dequeue gives taskID=1");
 
-    /* Test 107: throughput formula — 10 tasks / 2.0 s == 5.0 tasks/sec */
-    int tasks = 10;
-    double wall_ms = 2000.0;
-    double throughput = tasks / (wall_ms / 1000.0);
-    TEST_ASSERT(throughput == 5.0,
-                "Throughput: 10 tasks / 2.0 s == 5.0 tasks/sec");
+    /* Test 106: FIFO — count decrements correctly */
+    TEST_ASSERT(q.count == 1,
+                "FIFO: count is 1 after two dequeues from three");
 
-    /* Test 108: average turnaround — sum of two records / 2 */
-    TaskRecord r1 = {0, 0, 0.0, 300.0};
-    TaskRecord r2 = {1, 0, 0.0, 500.0};
-    double avg = ((r1.collect_ms - r1.assign_ms) +
-                  (r2.collect_ms - r2.assign_ms)) / 2.0;
-    TEST_ASSERT(avg == 400.0,
-                "Avg turnaround of 300 and 500 ms is 400 ms");
+    /* Test 107: FIFO — last dequeue gives taskID=2 and count reaches 0 */
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 2 && q.count == 0,
+                "FIFO: last dequeue gives taskID=2, count back to 0");
 
-    /* Test 109: utilization — core busy 500 ms in 1000 ms wall == 50% */
-    double busy = 500.0;
-    double wall = 1000.0;
-    double util = busy / wall * 100.0;
-    TEST_ASSERT(util == 50.0,
-                "Core utilization: 500 ms busy / 1000 ms wall == 50%%");
+    free_queue(&q);
 
-    /* Test 110: prog_start can be written to via clock_gettime */
-    TEST_ASSERT(clock_gettime(CLOCK_MONOTONIC, &prog_start) == 0,
-                "clock_gettime writes to prog_start without error");
+    GROUP("Task Queue — Priority ordering");
+
+    /* Test 108: PRIORITY — lowest priority value dequeued first */
+    init_queue(&q, 10);
+    g_policy = POLICY_PRIORITY;
+    Task pa = {.taskID = 10, .n = 1, .priority = 8};
+    Task pb = {.taskID = 11, .n = 1, .priority = 2}; /* highest priority */
+    Task pc = {.taskID = 12, .n = 1, .priority = 5};
+    enqueue_task(&q, pa);
+    enqueue_task(&q, pb);
+    enqueue_task(&q, pc);
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 11,
+                "PRIORITY: task with lowest priority value (2) dequeued first");
+
+    /* Test 109: PRIORITY — second dequeue gives next lowest priority */
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 12,
+                "PRIORITY: second dequeue gives priority=5 task (taskID=12)");
+
+    /* Test 110: PRIORITY — last dequeue gives highest priority value */
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 10,
+                "PRIORITY: last dequeue gives priority=8 task (taskID=10)");
+
+    free_queue(&q);
+
+    GROUP("Task Queue — Round-Robin ordering");
+
+    /* Test 111: ROUND_ROBIN with FIFO policy dequeues from head same as FIFO */
+    init_queue(&q, 10);
+    g_policy = POLICY_ROUND_ROBIN;
+    g_rr_next = 0;
+    Task ra = {.taskID = 20, .n = 1, .priority = 0};
+    Task rb = {.taskID = 21, .n = 1, .priority = 0};
+    Task rc = {.taskID = 22, .n = 1, .priority = 0};
+    enqueue_task(&q, ra);
+    enqueue_task(&q, rb);
+    enqueue_task(&q, rc);
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 20,
+                "ROUND_ROBIN queue: dequeue still takes from head (taskID=20 first)");
+
+    /* Test 112: ROUND_ROBIN queue: second dequeue gives taskID=21 */
+    dequeue_task(&q, &out);
+    TEST_ASSERT(out.taskID == 21,
+                "ROUND_ROBIN queue: second dequeue gives taskID=21");
+
+    free_queue(&q);
 }
 
 int main(void)
@@ -1347,7 +1378,7 @@ int main(void)
     test_signal_mechanics();        /* Tests  69-80  */
     test_argument_validation();     /* Tests  81-90  */
     test_integration();             /* Tests  91-100 */
-    test_statistics();              /* Tests 101-110 */
+    test_task_queue();              /* Tests 101-112 */
 
     printf("\n=======================================================\n");
     printf("  Results: %d / %d passed", tests_passed, tests_run);
