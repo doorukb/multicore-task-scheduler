@@ -17,6 +17,12 @@
  * Run all tests and a summary is printed at the end.
  */
 
+/* Must precede every system header below: see the matching comment in
+ * include/scheduler.h for why (-std=c11 hides POSIX APIs like sigaction()
+ * and siginfo_t without this, and defining it only in scheduler.h doesn't
+ * help once signal.h etc. have already been included without it once). */
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -759,8 +765,8 @@ void test_fork_pipe_communication(void)
                 ssize_t n = read(to[0], buf, sizeof(buf));
                 if (n <= 0)
                     break;
-                int tid, nbits;
-                parse_task_message(buf, &tid, &nbits);
+                int tid, nbits, dummy_type;
+                parse_task_message(buf, &tid, &nbits, &dummy_type);
                 int result = extract_bits(tid, nbits);
                 write(from[1], &result, sizeof(int));
             }
@@ -805,8 +811,8 @@ void test_fork_pipe_communication(void)
             ssize_t n;
             while ((n = read(to[0], buf, sizeof(buf))) > 0)
             {
-                int tid, nbits;
-                parse_task_message(buf, &tid, &nbits);
+                int tid, nbits, dummy_type;
+                parse_task_message(buf, &tid, &nbits, &dummy_type);
                 int result = extract_bits(tid, nbits);
                 write(from[1], &result, sizeof(int));
             }
@@ -1070,8 +1076,8 @@ void test_integration(void)
             int n = rand() % 31 + 1;
             char buf[64];
             format_task_message(buf, sizeof(buf), tid, n, 0);
-            int out_tid, out_n;
-            parse_task_message(buf, &out_tid, &out_n);
+            int out_tid, out_n, dummy_type;
+            parse_task_message(buf, &out_tid, &out_n, &dummy_type);
             if (out_tid != tid || out_n != n)
             {
                 all_ok = 0;

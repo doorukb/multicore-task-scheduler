@@ -1,6 +1,13 @@
 #ifndef SCHEDULER_H
 #define SCHEDULER_H
 
+/* siginfo_t, SA_SIGINFO, sigaction(), kill(), nanosleep(), CLOCK_MONOTONIC,
+ * etc. are POSIX (not ISO C), so under a strict standard like -std=c11
+ * (no GNU extensions) glibc won't declare any of them without an explicit
+ * feature-test macro requesting POSIX -- the whole project failed to
+ * compile under -std=c11 without this. */
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -61,6 +68,22 @@ typedef struct
 
 extern TaskQueue g_queue;
 
+/* One entry per task, indexed by taskID, recording when it was handed to a
+ * core and when its result came back -- the basis for the per-task and
+ * per-core statistics showStatistics() prints after the run completes. */
+typedef struct
+{
+    int taskID;
+    int coreIndex;
+    TaskType type;
+    int n;
+    int result;
+    struct timespec assignedAt;
+    struct timespec completedAt;
+} TaskRecord;
+
+extern TaskRecord *taskLog;
+
 void initQueue(TaskQueue *q, int capacity);
 void enqueue(TaskQueue *q, Task t);
 int dequeue(TaskQueue *q, Task *out);
@@ -85,6 +108,7 @@ void collectResult(int coreIndex);
 void closeWriteEnds(void);
 void reap(void);
 void showResults(void);
+void showStatistics(int total_tasks);
 void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
                        int *numCores, SchedulingPolicy *policy);
 

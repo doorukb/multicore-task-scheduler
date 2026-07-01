@@ -17,6 +17,9 @@ int *resultCountPerCore = NULL;
 SchedulingPolicy g_policy = POLICY_FIFO;
 int g_rr_next = 0;
 TaskQueue g_queue = {NULL, 0, 0, 0, 0};
+TaskRecord *taskLog = NULL;
+static struct timespec g_run_start;
+static struct timespec g_run_end;
 
 void initQueue(TaskQueue *q, int capacity)
 {
@@ -272,6 +275,12 @@ void assignTaskToCore(int coreIndex, Task t)
 	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
 	isCoreIdle[coreIndex] = 0;
 	currentTask[coreIndex] = t.taskID;
+
+	taskLog[t.taskID].taskID = t.taskID;
+	taskLog[t.taskID].coreIndex = coreIndex;
+	taskLog[t.taskID].type = t.type;
+	taskLog[t.taskID].n = t.n;
+	clock_gettime(CLOCK_MONOTONIC, &taskLog[t.taskID].assignedAt);
 }
 
 void collectResult(int coreIndex)
@@ -282,6 +291,9 @@ void collectResult(int coreIndex)
 	int index = resultCountPerCore[coreIndex];
 	resultsPerCore[coreIndex][index] = result;
 	resultCountPerCore[coreIndex]++;
+
+	taskLog[taskID].result = result;
+	clock_gettime(CLOCK_MONOTONIC, &taskLog[taskID].completedAt);
 
 	printf("Collected result %d for task %d from core %d \n", result, taskID, coreIndex);
 	fflush(stdout);
@@ -324,6 +336,66 @@ void showResults(void)
 				printf(", %d", resultsPerCore[i][j]);
 		}
 		printf("\n");
+	}
+}
+
+static double timespec_diff_seconds(struct timespec start, struct timespec end)
+{
+	return (double)(end.tv_sec - start.tv_sec) +
+	       (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+}
+
+/* Prints wall-clock throughput plus per-core and per-task-type breakdowns,
+ * built from the assignedAt/completedAt timestamps assignTaskToCore() and
+ * collectResult() record into taskLog as the run progresses. */
+void showStatistics(int total_tasks)
+{
+	const char *type_names[] = {"extract_bits", "popcount", "parity", "reverse_bits"};
+	double total_elapsed = timespec_diff_seconds(g_run_start, g_run_end);
+
+	printf("\n=== Statistics ===\n");
+	printf("Total tasks completed : %d\n", total_tasks);
+	printf("Wall-clock time        : %.3f s\n", total_elapsed);
+	if (total_elapsed > 0.0)
+	{
+		printf("Throughput              : %.2f tasks/s\n", (double)total_tasks / total_elapsed);
+	}
+
+	double total_latency = 0.0;
+	double max_latency = 0.0;
+	int type_counts[4] = {0, 0, 0, 0};
+
+	for (int i = 0; i < total_tasks; i++)
+	{
+		double latency = timespec_diff_seconds(taskLog[i].assignedAt, taskLog[i].completedAt);
+		total_latency += latency;
+		if (latency > max_latency)
+		{
+			max_latency = latency;
+		}
+		if (taskLog[i].type >= 0 && taskLog[i].type < 4)
+		{
+			type_counts[taskLog[i].type]++;
+		}
+	}
+
+	if (total_tasks > 0)
+	{
+		printf("Average task latency    : %.3f s\n", total_latency / total_tasks);
+		printf("Max task latency        : %.3f s\n", max_latency);
+	}
+
+	printf("\nPer-core utilization:\n");
+	for (int i = 0; i < NUM_CORES; i++)
+	{
+		double pct = total_tasks > 0 ? 100.0 * (double)resultCountPerCore[i] / (double)total_tasks : 0.0;
+		printf("  Core %d : %d tasks (%.1f%%)\n", i, resultCountPerCore[i], pct);
+	}
+
+	printf("\nPer-task-type breakdown:\n");
+	for (int t = 0; t < 4; t++)
+	{
+		printf("  %-13s: %d\n", type_names[t], type_counts[t]);
 	}
 }
 
@@ -458,6 +530,7 @@ int main(int argc, char *argv[])
 
 	int total_results_collected = 0;
 
+	clock_gettime(CLOCK_MONOTONIC, &g_run_start);
 	while (total_results_collected < total_tasks)
 	{
 		for (int i = 0; i < NUM_CORES; i++)
@@ -480,6 +553,8 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	clock_gettime(CLOCK_MONOTONIC, &g_run_end);
+
 	closeWriteEnds();
 	reap();
 	for (int i = 0; i < NUM_CORES; i++)
@@ -493,7 +568,7 @@ int main(int argc, char *argv[])
 		free(resultsPerCore[i]);
 	}
 	free(resultsPerCore);
-	free(msg_num_cores);
+	free((void *)msg_num_cores); /* volatile sig_atomic_t* -> void*: fine, free() only cares about the address */
 	free(mainToCore);
 	free(coreToMain);
 	free(childProcessID);
@@ -501,6 +576,7 @@ int main(int argc, char *argv[])
 	free(currentTask);
 	free(resultCountPerCore);
 	freeQueue(&g_queue);
+	free(taskLog);
 	return 0;
 }
 #endif
