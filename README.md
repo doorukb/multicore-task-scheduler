@@ -1,4 +1,4 @@
-# Simulated Parallel Processing
+# Multicore Task Scheduler
 
 A scheduler that simulates a multi-core CPU using real OS primitives: each
 "core" is a forked child process, the scheduler talks to it over a pair of
@@ -43,35 +43,6 @@ make test                                      # builds and runs the test suite 
   wall-clock time, throughput, average/max task latency, per-core
   utilization, and a per-task-type breakdown after the run.
 
-## Bugs fixed in this pass
-
-`main` did not compile — a sign that features were merged in without ever
-doing a final clean build:
-
-- **A whole feature was merged with its implementation missing.** `main()`
-  referenced `taskLog`, `TaskRecord`, and `showStatistics()` — clearly the
-  point of the "Statistics" feature (its commit message literally says
-  "execution statistics (timing, throughput, utilization)") — but none of
-  the three were ever defined anywhere in the codebase. Implemented all
-  three: a `TaskRecord` log indexed by task ID, timestamped in
-  `assignTaskToCore()`/`collectResult()`, summarized by `showStatistics()`.
-- **Stale test call sites from an earlier merge.** The "task-types" merge
-  added a 4th parameter to `parseTaskMessage()` and updated most call
-  sites in `test/test_scheduler.c` to match, but missed 3 of them, which
-  still called it with the old 3-argument signature and failed to
-  compile.
-- **Didn't build under standard C.** Neither `scheduler.h` nor
-  `test_scheduler.c` defined `_POSIX_C_SOURCE` before including
-  `<signal.h>`/`<time.h>`/etc., so POSIX-only APIs this project depends on
-  throughout — `siginfo_t`, `sigaction()`, `kill()`, `nanosleep()`,
-  `CLOCK_MONOTONIC` — were invisible under a strict `-std=c11` build. It
-  only happened to compile under GCC's default GNU mode, which implies
-  these as an extension.
-
-Verified after fixing: builds clean under `-std=c11 -Wall -Wextra
--Wpedantic`, runs correctly under `-fsanitize=address,undefined`, and the
-full 122-check test suite passes.
-
 ## Scheduling policies
 
 | Policy | Behavior |
@@ -87,12 +58,3 @@ dependencies) covering bit operations, message format/parse round-trips,
 pipe and fork mechanics, signal handling, all three queue policies, task
 dispatch by type, argument validation, and full end-to-end task cycles —
 122 checks in total. Run with `make test`.
-
-## Project layout
-
-```
-include/scheduler.h     types, globals, public API
-src/scheduler.c          everything: queue, pipes, signals, core loop, statistics, CLI entry
-test/test_scheduler.c    test suite
-Makefile
-```
