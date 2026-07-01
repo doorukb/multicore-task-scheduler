@@ -1,28 +1,10 @@
 /*
- * test_scheduler.c
- * ----------------
- * Unit and integration tests for the Simulated Parallel Processing project.
- * Tests cover: bit extraction, message formatting/parsing, pipe mechanics,
- * fork-based communication, signal handling, idle-core selection, argument
- * validation, and end-to-end task cycles.
- *
- * HOW TO COMPILE AND RUN (from your project root):
+ * Run in root : 
  *   gcc -DTESTING test_scheduler.c src/scheduler.c -I include -o test_scheduler
  *   ./test_scheduler
- *
- * REQUIREMENT: Wrap main() in scheduler.c with #ifndef TESTING / #endif
- *   so the linker doesn't see two main() definitions.
- *
- * Each group of tests is separated by a header comment.
- * Run all tests and a summary is printed at the end.
  */
 
-/* Must precede every system header below: see the matching comment in
- * include/scheduler.h for why (-std=c11 hides POSIX APIs like sigaction()
- * and siginfo_t without this, and defining it only in scheduler.h doesn't
- * help once signal.h etc. have already been included without it once). */
 #define _POSIX_C_SOURCE 200809L
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,18 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <time.h>
-
 #include "../include/scheduler.h"
-
-/* =========================================================================
- * Minimal Test Framework
- * =========================================================================
- * TEST_ASSERT(condition, description)
- *   - Increments pass or fail counter
- *   - Prints PASS or FAIL with the description
- * GROUP(name)
- *   - Prints a section header for readability
- * ========================================================================= */
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -69,23 +40,11 @@ static int tests_failed = 0;
 #define GROUP(name) \
     printf("\n=== %s ===\n", name)
 
-/* =========================================================================
- * Helpers used only inside the test file
- * ========================================================================= */
-
-/* Calls kill() and returns whether it succeeded (used in signal tests). */
 static int signal_sent_successfully(pid_t pid, int sig)
 {
     return kill(pid, sig) == 0;
 }
 
-/* =========================================================================
- * GROUP 1 — extract_bits: Basic Correctness
- *
- * Tests the core computation function extract_bits(task_id, n).
- * Expected behavior: return the rightmost n bits of task_id,
- * i.e., task_id & ((1 << n) - 1).
- * ========================================================================= */
 void test_extract_bits_basic(void)
 {
     GROUP("extract_bits — Basic Correctness");
@@ -131,9 +90,6 @@ void test_extract_bits_basic(void)
                 "extract_bits(255, 8) == 255  [all 8 bits]");
 }
 
-/* =========================================================================
- * GROUP 2 — extract_bits: Edge Cases and Larger Values
- * ========================================================================= */
 void test_extract_bits_edge(void)
 {
     GROUP("extract_bits — Edge Cases and Larger Values");
@@ -179,11 +135,6 @@ void test_extract_bits_edge(void)
                 "extract_bits(1000, 4) == 8  [1000 in decimal, rightmost 4 bits]");
 }
 
-/* =========================================================================
- * GROUP 3 — format_task_message: String Formatting
- *
- * Tests that the task message is correctly formatted as "task_id_n".
- * ========================================================================= */
 void test_format_task_message(void)
 {
     GROUP("format_task_message — String Formatting");
@@ -247,12 +198,6 @@ void test_format_task_message(void)
                 "format_task_message(15, 2) starts with '15'");
 }
 
-/* =========================================================================
- * GROUP 4 — parse_task_message: String Parsing
- *
- * Tests that parse_task_message correctly extracts task_id and n from
- * a "task_id_n" formatted string.
- * ========================================================================= */
 void test_parse_task_message(void)
 {
     GROUP("parse_task_message — String Parsing");
@@ -314,13 +259,6 @@ void test_parse_task_message(void)
                 "Round-trip format then parse: task_id=9999, n=32 survives intact");
 }
 
-/* =========================================================================
- * GROUP 5 — find_idle_core: Idle Core Selection Logic
- *
- * Tests that find_idle_core() correctly searches the global idle array
- * and returns the index of the first idle core, or -1 if all are busy.
- * This group directly manipulates the global core_is_idle[] array.
- * ========================================================================= */
 void test_find_idle_core(void)
 {
     GROUP("find_idle_core — Idle Core Selection");
@@ -404,13 +342,6 @@ void test_find_idle_core(void)
     isCoreIdle = NULL;
 }
 
-/* =========================================================================
- * GROUP 6 — Pipe Mechanics: Creation, Read, Write, EOF
- *
- * Tests the fundamental pipe syscall behaviors that your program relies on.
- * These tests do NOT call scheduler functions — they test the OS primitives
- * directly so you understand what your scheduler is built on top of.
- * ========================================================================= */
 void test_pipe_mechanics(void)
 {
     GROUP("Pipe Mechanics — Creation, Read, Write, EOF");
@@ -519,12 +450,6 @@ void test_pipe_mechanics(void)
     close(fd[1]);
 }
 
-/* =========================================================================
- * GROUP 7 — Fork + Pipe: Parent/Child Communication
- *
- * Tests bidirectional communication between parent and child via two pipes,
- * mirroring the exact structure your scheduler uses per core.
- * ========================================================================= */
 void test_fork_pipe_communication(void)
 {
     GROUP("Fork + Pipe — Parent/Child Communication");
@@ -844,14 +769,6 @@ void test_fork_pipe_communication(void)
     }
 }
 
-/* =========================================================================
- * GROUP 8 — Signal Mechanics
- *
- * Tests signal sending, sigaction registration, and the volatile counter
- * pattern used to safely communicate from handler to main loop.
- * ========================================================================= */
-
-/* A shared counter used as target for signal tests below */
 static volatile sig_atomic_t test_signal_counter = 0;
 
 static void test_signal_handler(int sig)
@@ -958,15 +875,6 @@ void test_signal_mechanics(void)
                 "sigemptyset() returns 0 on success");
 }
 
-/* =========================================================================
- * GROUP 9 — Argument Validation
- *
- * Tests the validate_args logic. We test the underlying checks directly
- * rather than calling validate_args (which calls exit on failure), so
- * we replicate the validation logic here.
- * ========================================================================= */
-
-/* Mirrors the validation logic from validate_args without calling exit() */
 static int args_are_valid(int argc, char *argv[])
 {
     if (argc != 4)
@@ -1038,12 +946,6 @@ void test_argument_validation(void)
                 "No args (argc=1) -> fails");
 }
 
-/* =========================================================================
- * GROUP 10 — Integration: End-to-End Task Cycles
- *
- * Simulates the full scheduler flow — format, send, process, return result —
- * across multiple tasks and cores, verifying correctness end-to-end.
- * ========================================================================= */
 void test_integration(void)
 {
     GROUP("Integration — End-to-End Task Cycles");
@@ -1264,11 +1166,6 @@ void test_integration(void)
     }
 }
 
-/* =========================================================================
- * GROUP 12 — Task Types: popcount, parity, reverseBits, extractBits
- *
- * Tests each compute function in isolation.
- * ========================================================================= */
 void test_task_types(void)
 {
     GROUP("Task Types — popcount");
@@ -1318,16 +1215,6 @@ void test_task_types(void)
                 "reverseBits(6, 4) == 6  [0110 reversed in 4 bits = 0110]");
 }
 
-/* =========================================================================
- * main — Run all test groups and print summary
- * ========================================================================= */
-
-/* =========================================================================
- * GROUP 11 — Task Queue: FIFO, Priority, and Round-Robin
- *
- * Tests initQueue, enqueue, dequeue under each scheduling policy.
- * Pure logic tests — no forking or pipes needed.
- * ========================================================================= */
 void test_task_queue(void)
 {
     GROUP("Task Queue — FIFO ordering");
