@@ -4,6 +4,7 @@
 
 int NUM_CORES = 0;
 volatile sig_atomic_t *msg_num_cores = NULL;
+volatile sig_atomic_t g_shutdown_requested = 0;
 
 int (*mainToCore)[2] = NULL;
 int (*coreToMain)[2] = NULL;
@@ -18,8 +19,20 @@ SchedulingPolicy g_policy = POLICY_FIFO;
 int g_rr_next = 0;
 TaskQueue g_queue = {NULL, 0, 0, 0, 0};
 TaskRecord *taskLog = NULL;
+
+int g_min_cores = 0;
+int g_max_cores = 0;
+CoreSlot *g_cores = NULL;
+int g_core_capacity = 0;
+
+int g_next_task_id = 0;
+int g_tasks_submitted = 0;
+int g_scale_up_count = 0;
+int g_scale_down_count = 0;
+
 static struct timespec g_run_start;
 static struct timespec g_run_end;
+static int g_queue_empty_ticks = 0;
 
 void initQueue(TaskQueue *q, int capacity)
 {
@@ -35,6 +48,15 @@ void enqueue(TaskQueue *q, Task t)
 	q->tasks[q->tail] = t;
 	q->tail = (q->tail + 1) % q->capacity;
 	q->count++;
+
+	if (taskLog)
+	{
+		clock_gettime(CLOCK_MONOTONIC, &taskLog[t.taskID].enqueuedAt);
+		taskLog[t.taskID].taskID = t.taskID;
+		taskLog[t.taskID].type = t.type;
+		taskLog[t.taskID].n = t.n;
+	}
+	g_tasks_submitted++;
 }
 
 int dequeue(TaskQueue *q, Task *out)
@@ -44,7 +66,6 @@ int dequeue(TaskQueue *q, Task *out)
 
 	if (g_policy == POLICY_PRIORITY)
 	{
-		/* Find the task with the lowest priority value (highest priority) */
 		int best = q->head;
 		int idx = (q->head + 1) % q->capacity;
 		for (int i = 1; i < q->count; i++)
@@ -54,7 +75,6 @@ int dequeue(TaskQueue *q, Task *out)
 			idx = (idx + 1) % q->capacity;
 		}
 		*out = q->tasks[best];
-		/* Shift remaining elements to fill the gap */
 		int cur = best;
 		int next = (best + 1) % q->capacity;
 		for (int i = 0; i < q->count - 1; i++)
@@ -67,7 +87,6 @@ int dequeue(TaskQueue *q, Task *out)
 	}
 	else
 	{
-		/* FIFO and ROUND_ROBIN both take from the head */
 		*out = q->tasks[q->head];
 		q->head = (q->head + 1) % q->capacity;
 	}
@@ -116,9 +135,9 @@ void closeUnusedPipeEnds_child(int coreIndex)
 {
 	close(mainToCore[coreIndex][1]);
 	close(coreToMain[coreIndex][0]);
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		if (i != coreIndex)
+		if (i != coreIndex && g_cores[i].active)
 		{
 			close(mainToCore[i][0]);
 			close(mainToCore[i][1]);
@@ -142,6 +161,12 @@ void signalHandlerCore(int sig, siginfo_t *info, void *ucontext)
 	msg_num_cores[coreIndex]++;
 }
 
+void signalHandlerShutdown(int sig)
+{
+	(void)sig;
+	g_shutdown_requested = 1;
+}
+
 void registerSignalHandler(int coreIndex)
 {
 	struct sigaction sa;
@@ -151,6 +176,24 @@ void registerSignalHandler(int coreIndex)
 	if (sigaction(SIGRTMIN + coreIndex, &sa, NULL) == -1)
 	{
 		perror("error : sigaction failed.\n");
+		exit(1);
+	}
+}
+
+void registerShutdownHandler(void)
+{
+	struct sigaction sa;
+	sa.sa_handler = signalHandlerShutdown;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	if (sigaction(SIGINT, &sa, NULL) == -1)
+	{
+		perror("error : sigaction SIGINT failed.\n");
+		exit(1);
+	}
+	if (sigaction(SIGTERM, &sa, NULL) == -1)
+	{
+		perror("error : sigaction SIGTERM failed.\n");
 		exit(1);
 	}
 }
@@ -189,6 +232,43 @@ int reverseBits(int x, int bits)
 	return (int)result;
 }
 
+int rotateLeft(int taskID, int n)
+{
+	unsigned int v = (unsigned int)taskID;
+	unsigned int shift = (unsigned int)(n % 32);
+	if (shift == 0)
+		return (int)v;
+	return (int)((v << shift) | (v >> (32u - shift)));
+}
+
+int countLeadingZeros(int x)
+{
+	unsigned int v = (unsigned int)x;
+	if (v == 0u)
+		return 32;
+	int count = 0;
+	for (int i = 31; i >= 0; i--)
+	{
+		if ((v >> (unsigned int)i) & 1u)
+			break;
+		count++;
+	}
+	return count;
+}
+
+static int taskSleepSeconds(TaskType type)
+{
+	switch (type)
+	{
+	case TASK_ROTATE_LEFT:
+		return 2;
+	case TASK_CLZ:
+		return 1;
+	default:
+		return 1;
+	}
+}
+
 void formatTaskMessage(char *buffer, int size, int taskID, int n, int type)
 {
 	snprintf(buffer, size, "%d_%d_%d", taskID, n, type);
@@ -203,15 +283,20 @@ void runCore(int coreIndex)
 {
 	char buffer[64];
 	ssize_t bytes;
+	const char *type_names[] = {
+		"extract_bits", "popcount", "parity", "reverse_bits", "rotate_left", "clz"};
+
 	while ((bytes = read(mainToCore[coreIndex][0], buffer, sizeof(buffer))) > 0)
 	{
 		int taskID, n, type;
 		parseTaskMessage(buffer, &taskID, &n, &type);
-		const char *type_names[] = {"extract_bits", "popcount", "parity", "reverse_bits"};
+		int type_idx = type;
+		if (type_idx < 0 || type_idx >= NUM_TASK_TYPES)
+			type_idx = 0;
 		printf("Core %d received task %d (%s, n=%d)\n",
-			   coreIndex, taskID, type_names[type & 3], n);
+			   coreIndex, taskID, type_names[type_idx], n);
 		fflush(stdout);
-		no_interrupt_sleep(1);
+		no_interrupt_sleep(taskSleepSeconds((TaskType)type));
 		int result;
 		switch (type)
 		{
@@ -223,6 +308,12 @@ void runCore(int coreIndex)
 			break;
 		case TASK_BIT_REVERSE:
 			result = reverseBits(taskID, n);
+			break;
+		case TASK_ROTATE_LEFT:
+			result = rotateLeft(taskID, n);
+			break;
+		case TASK_CLZ:
+			result = countLeadingZeros(taskID);
 			break;
 		default:
 			result = extractBits(taskID, n);
@@ -240,29 +331,191 @@ void runCore(int coreIndex)
 	exit(0);
 }
 
+int countActiveCores(void)
+{
+	int count = 0;
+	for (int i = 0; i < g_core_capacity; i++)
+	{
+		if (g_cores[i].active)
+			count++;
+	}
+	return count;
+}
+
 int findIdleCore(void)
 {
 	if (g_policy == POLICY_ROUND_ROBIN)
 	{
-		/* Scan starting from the round-robin cursor, wrap around */
-		for (int i = 0; i < NUM_CORES; i++)
+		for (int i = 0; i < g_core_capacity; i++)
 		{
-			int idx = (g_rr_next + i) % NUM_CORES;
-			if (isCoreIdle[idx])
+			int idx = (g_rr_next + i) % g_core_capacity;
+			if (g_cores[idx].active && isCoreIdle[idx])
 			{
-				g_rr_next = (idx + 1) % NUM_CORES;
+				g_rr_next = (idx + 1) % g_core_capacity;
 				return idx;
 			}
 		}
 		return -1;
 	}
-	/* FIFO and PRIORITY: plain first-idle scan */
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		if (isCoreIdle[i])
+		if (g_cores[i].active && isCoreIdle[i])
 			return i;
 	}
 	return -1;
+}
+
+int shouldScaleUp(int queue_depth)
+{
+	int active = countActiveCores();
+	return queue_depth > active * SCALE_UP_THRESHOLD && active < g_max_cores;
+}
+
+int shouldScaleDown(int queue_depth, int empty_ticks)
+{
+	if (queue_depth > 0)
+		return 0;
+	if (empty_ticks < SCALE_DOWN_EMPTY_TICKS)
+		return 0;
+	if (countActiveCores() <= g_min_cores)
+		return 0;
+	for (int i = g_core_capacity - 1; i >= g_min_cores; i--)
+	{
+		if (g_cores[i].active && isCoreIdle[i])
+			return 1;
+	}
+	return 0;
+}
+
+int findRetireCandidate(void)
+{
+	for (int i = g_core_capacity - 1; i >= g_min_cores; i--)
+	{
+		if (g_cores[i].active && isCoreIdle[i])
+			return i;
+	}
+	return -1;
+}
+
+void spawnCore(int index)
+{
+	if (index < 0 || index >= g_core_capacity)
+	{
+		fprintf(stderr, "spawnCore: invalid index %d\n", index);
+		exit(1);
+	}
+	if (g_cores[index].active)
+		return;
+
+	createPipesForCore(index);
+
+	pid_t pid = fork();
+	if (pid == -1)
+	{
+		fprintf(stderr, "fork failed\n");
+		exit(1);
+	}
+	else if (pid == 0)
+	{
+		closeUnusedPipeEnds_child(index);
+		runCore(index);
+	}
+
+	childProcessID[index] = pid;
+	g_cores[index].active = 1;
+	g_cores[index].pid = pid;
+	g_cores[index].isIdle = 1;
+	g_cores[index].currentTask = -1;
+	g_cores[index].resultCount = 0;
+	isCoreIdle[index] = 1;
+	currentTask[index] = -1;
+	resultCountPerCore[index] = 0;
+
+	closeUnusedPipeEnds_parent(index);
+	registerSignalHandler(index);
+
+	NUM_CORES = countActiveCores();
+	g_scale_up_count++;
+	printf("[scale] spawned core %d (active=%d/%d, pid=%d)\n",
+	       index, NUM_CORES, g_max_cores, (int)pid);
+	fflush(stdout);
+}
+
+void retireCore(int index)
+{
+	if (index < g_min_cores || index >= g_core_capacity || !g_cores[index].active)
+		return;
+	if (!isCoreIdle[index])
+		return;
+
+	printf("[scale] retiring core %d (pid=%d)\n", index, (int)g_cores[index].pid);
+	fflush(stdout);
+
+	close(mainToCore[index][1]);
+	waitpid(g_cores[index].pid, NULL, 0);
+	close(coreToMain[index][0]);
+
+	g_cores[index].active = 0;
+	g_cores[index].pid = 0;
+	g_cores[index].isIdle = 0;
+	isCoreIdle[index] = 0;
+
+	NUM_CORES = countActiveCores();
+	g_scale_down_count++;
+	printf("[scale] retired core %d (active=%d/%d)\n", index, NUM_CORES, g_max_cores);
+	fflush(stdout);
+}
+
+void maybeAutoScale(void)
+{
+	if (g_shutdown_requested)
+		return;
+
+	if (shouldScaleUp(g_queue.count))
+	{
+		for (int i = 0; i < g_core_capacity; i++)
+		{
+			if (!g_cores[i].active)
+			{
+				spawnCore(i);
+				return;
+			}
+		}
+	}
+
+	if (g_queue.count == 0)
+		g_queue_empty_ticks++;
+	else
+		g_queue_empty_ticks = 0;
+
+	if (shouldScaleDown(g_queue.count, g_queue_empty_ticks))
+	{
+		int candidate = findRetireCandidate();
+		if (candidate != -1)
+			retireCore(candidate);
+	}
+}
+
+Task makeRandomTask(int task_id, int max_bits)
+{
+	Task t;
+	t.taskID = task_id;
+	t.n = rand() % max_bits + 1;
+	t.priority = rand() % 10;
+	t.type = (TaskType)(rand() % NUM_TASK_TYPES);
+	return t;
+}
+
+void streamEnqueueNext(int total_tasks, int max_bits)
+{
+	if (g_shutdown_requested)
+		return;
+	while (g_next_task_id < total_tasks && g_queue.count < STREAM_HIGH_WATER)
+	{
+		Task t = makeRandomTask(g_next_task_id, max_bits);
+		enqueue(&g_queue, t);
+		g_next_task_id++;
+	}
 }
 
 void assignTaskToCore(int coreIndex, Task t)
@@ -275,6 +528,8 @@ void assignTaskToCore(int coreIndex, Task t)
 	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
 	isCoreIdle[coreIndex] = 0;
 	currentTask[coreIndex] = t.taskID;
+	g_cores[coreIndex].isIdle = 0;
+	g_cores[coreIndex].currentTask = t.taskID;
 
 	taskLog[t.taskID].taskID = t.taskID;
 	taskLog[t.taskID].coreIndex = coreIndex;
@@ -291,6 +546,7 @@ void collectResult(int coreIndex)
 	int index = resultCountPerCore[coreIndex];
 	resultsPerCore[coreIndex][index] = result;
 	resultCountPerCore[coreIndex]++;
+	g_cores[coreIndex].resultCount++;
 
 	taskLog[taskID].result = result;
 	clock_gettime(CLOCK_MONOTONIC, &taskLog[taskID].completedAt);
@@ -300,13 +556,26 @@ void collectResult(int coreIndex)
 
 	--msg_num_cores[coreIndex];
 	isCoreIdle[coreIndex] = 1;
+	g_cores[coreIndex].isIdle = 1;
+}
+
+static int anyCoreBusy(void)
+{
+	for (int i = 0; i < g_core_capacity; i++)
+	{
+		if (g_cores[i].active && !isCoreIdle[i])
+			return 1;
+	}
+	return 0;
 }
 
 void closeWriteEnds(void)
 {
 	printf("\n");
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
+		if (!g_cores[i].active)
+			continue;
 		printf("Closing write end of core %d \n", i);
 		fflush(stdout);
 		close(mainToCore[i][1]);
@@ -316,18 +585,21 @@ void closeWriteEnds(void)
 
 void reap(void)
 {
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		waitpid(childProcessID[i], NULL, 0);
+		if (g_cores[i].active)
+			waitpid(childProcessID[i], NULL, 0);
 	}
 }
 
 void showResults(void)
 {
 	printf("\n");
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		printf("Core %d : ", i + 1);
+		if (!g_cores[i].active && resultCountPerCore[i] == 0)
+			continue;
+		printf("Core %d : ", i);
 		for (int j = 0; j < resultCountPerCore[i]; j++)
 		{
 			if (j == 0)
@@ -345,37 +617,81 @@ static double timespec_diff_seconds(struct timespec start, struct timespec end)
 	       (double)(end.tv_nsec - start.tv_nsec) / 1e9;
 }
 
-/* Prints wall-clock throughput plus per-core and per-task-type breakdowns,
- * built from the assignedAt/completedAt timestamps assignTaskToCore() and
- * collectResult() record into taskLog as the run progresses. */
+static int cmp_double(const void *a, const void *b)
+{
+	double da = *(const double *)a;
+	double db = *(const double *)b;
+	if (da < db)
+		return -1;
+	if (da > db)
+		return 1;
+	return 0;
+}
+
+static double percentile_value(double *values, int count, double pct)
+{
+	if (count <= 0)
+		return 0.0;
+	qsort(values, (size_t)count, sizeof(double), cmp_double);
+	int idx = (int)((pct / 100.0) * (double)(count - 1) + 0.5);
+	if (idx < 0)
+		idx = 0;
+	if (idx >= count)
+		idx = count - 1;
+	return values[idx];
+}
+
+#ifdef TESTING
+double test_percentile(double *values, int count, double pct)
+{
+	return percentile_value(values, count, pct);
+}
+
+double test_queue_wait_seconds(const TaskRecord *rec)
+{
+	return timespec_diff_seconds(rec->enqueuedAt, rec->assignedAt);
+}
+#endif
+
 void showStatistics(int total_tasks)
 {
-	const char *type_names[] = {"extract_bits", "popcount", "parity", "reverse_bits"};
+	const char *type_names[] = {
+		"extract_bits", "popcount", "parity", "reverse_bits", "rotate_left", "clz"};
 	double total_elapsed = timespec_diff_seconds(g_run_start, g_run_end);
 
 	printf("\n=== Statistics ===\n");
 	printf("Total tasks completed : %d\n", total_tasks);
 	printf("Wall-clock time        : %.3f s\n", total_elapsed);
 	if (total_elapsed > 0.0)
-	{
 		printf("Throughput              : %.2f tasks/s\n", (double)total_tasks / total_elapsed);
-	}
 
 	double total_latency = 0.0;
 	double max_latency = 0.0;
-	int type_counts[4] = {0, 0, 0, 0};
+	double total_queue_wait = 0.0;
+	double max_queue_wait = 0.0;
+	int type_counts[NUM_TASK_TYPES] = {0};
+	double type_latency_sum[NUM_TASK_TYPES] = {0};
+	double *latencies = NULL;
+
+	if (total_tasks > 0)
+		latencies = malloc((size_t)total_tasks * sizeof(double));
 
 	for (int i = 0; i < total_tasks; i++)
 	{
 		double latency = timespec_diff_seconds(taskLog[i].assignedAt, taskLog[i].completedAt);
+		double queue_wait = timespec_diff_seconds(taskLog[i].enqueuedAt, taskLog[i].assignedAt);
+		if (latencies)
+			latencies[i] = latency;
 		total_latency += latency;
+		total_queue_wait += queue_wait;
 		if (latency > max_latency)
-		{
 			max_latency = latency;
-		}
-		if (taskLog[i].type >= 0 && taskLog[i].type < 4)
+		if (queue_wait > max_queue_wait)
+			max_queue_wait = queue_wait;
+		if (taskLog[i].type >= 0 && taskLog[i].type < NUM_TASK_TYPES)
 		{
 			type_counts[taskLog[i].type]++;
+			type_latency_sum[taskLog[i].type] += latency;
 		}
 	}
 
@@ -383,53 +699,88 @@ void showStatistics(int total_tasks)
 	{
 		printf("Average task latency    : %.3f s\n", total_latency / total_tasks);
 		printf("Max task latency        : %.3f s\n", max_latency);
+		printf("Average queue wait      : %.3f s\n", total_queue_wait / total_tasks);
+		printf("Max queue wait          : %.3f s\n", max_queue_wait);
+		if (latencies)
+		{
+			printf("p50 task latency        : %.3f s\n", percentile_value(latencies, total_tasks, 50.0));
+			printf("p95 task latency        : %.3f s\n", percentile_value(latencies, total_tasks, 95.0));
+		}
 	}
 
+	printf("\nScaling summary:\n");
+	printf("  Min / max cores       : %d / %d\n", g_min_cores, g_max_cores);
+	printf("  Final active cores    : %d\n", countActiveCores());
+	printf("  Scale-up events       : %d\n", g_scale_up_count);
+	printf("  Scale-down events     : %d\n", g_scale_down_count);
+
 	printf("\nPer-core utilization:\n");
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
+		if (resultCountPerCore[i] == 0 && !g_cores[i].active)
+			continue;
 		double pct = total_tasks > 0 ? 100.0 * (double)resultCountPerCore[i] / (double)total_tasks : 0.0;
-		printf("  Core %d : %d tasks (%.1f%%)\n", i, resultCountPerCore[i], pct);
+		printf("  Core %d : %d tasks (%.1f%%)%s\n", i, resultCountPerCore[i], pct,
+		       g_cores[i].active ? "" : " [retired]");
 	}
 
 	printf("\nPer-task-type breakdown:\n");
-	for (int t = 0; t < 4; t++)
+	for (int t = 0; t < NUM_TASK_TYPES; t++)
 	{
-		printf("  %-13s: %d\n", type_names[t], type_counts[t]);
+		double avg_lat = type_counts[t] > 0 ? type_latency_sum[t] / (double)type_counts[t] : 0.0;
+		printf("  %-13s: %d (avg latency %.3f s)\n", type_names[t], type_counts[t], avg_lat);
 	}
+
+	free(latencies);
 }
 
 void validateArguments(int argc, char *argv[], int *tasksDone, int *maxBits,
-					   int *numCores, SchedulingPolicy *policy)
+					   int *minCores, int *maxCores, SchedulingPolicy *policy)
 {
-	if (argc != 5)
+	if (argc != 6)
 	{
 		fprintf(stderr,
-				"Usage: %s <num_tasks> <max_bits> <num_cores> <policy>\n"
+				"Usage: %s <num_tasks> <max_bits> <min_cores> <max_cores> <policy>\n"
 				"  policy: fifo | priority | rr\n",
 				argv[0]);
 		exit(1);
 	}
 	*tasksDone = atoi(argv[1]);
 	*maxBits = atoi(argv[2]);
-	*numCores = atoi(argv[3]);
-	if (*tasksDone <= 0 || *maxBits <= 0 || *numCores <= 0)
+	*minCores = atoi(argv[3]);
+	*maxCores = atoi(argv[4]);
+	if (*tasksDone <= 0 || *maxBits <= 0 || *minCores <= 0 || *maxCores <= 0)
 	{
-		fprintf(stderr, "Error: num_tasks, max_bits, and num_cores must be positive integers\n");
+		fprintf(stderr, "Error: all numeric arguments must be positive integers\n");
+		exit(1);
+	}
+	if (*minCores > *maxCores)
+	{
+		fprintf(stderr, "Error: min_cores cannot exceed max_cores\n");
 		exit(1);
 	}
 	int maxRtSigs = SIGRTMAX - SIGRTMIN + 1;
-	if (*numCores > maxRtSigs)
+	if (*maxCores > maxRtSigs)
 	{
-		fprintf(stderr, "Error: num_cores cannot exceed %d (available RT signals)\n", maxRtSigs);
+		fprintf(stderr, "Error: max_cores cannot exceed %d (available RT signals)\n", maxRtSigs);
 		exit(1);
 	}
-	if (strcmp(argv[4], "priority") == 0)
+	if (strcmp(argv[5], "priority") == 0)
 		*policy = POLICY_PRIORITY;
-	else if (strcmp(argv[4], "rr") == 0)
+	else if (strcmp(argv[5], "rr") == 0)
 		*policy = POLICY_ROUND_ROBIN;
 	else
 		*policy = POLICY_FIFO;
+}
+
+static int runComplete(int total_results_collected, int total_tasks)
+{
+	if (g_shutdown_requested)
+	{
+		return total_results_collected >= g_tasks_submitted &&
+		       g_queue.count == 0 && !anyCoreBusy();
+	}
+	return total_results_collected >= total_tasks;
 }
 
 #ifndef TESTING
@@ -437,110 +788,87 @@ int main(int argc, char *argv[])
 {
 	int total_tasks;
 	int max_bits;
-	int num_cores;
 	SchedulingPolicy policy;
-	validateArguments(argc, argv, &total_tasks, &max_bits, &num_cores, &policy);
-	NUM_CORES = num_cores;
+	validateArguments(argc, argv, &total_tasks, &max_bits, &g_min_cores, &g_max_cores, &policy);
+	g_core_capacity = g_max_cores;
 	g_policy = policy;
 	srand((unsigned int)time(NULL));
 	main_pid = getpid();
 
-	msg_num_cores = calloc(NUM_CORES, sizeof(sig_atomic_t));
-	mainToCore = malloc(NUM_CORES * sizeof(*mainToCore));
-	coreToMain = malloc(NUM_CORES * sizeof(*coreToMain));
-	childProcessID = malloc(NUM_CORES * sizeof(pid_t));
-	isCoreIdle = malloc(NUM_CORES * sizeof(int));
-	currentTask = malloc(NUM_CORES * sizeof(int));
-	resultsPerCore = malloc(NUM_CORES * sizeof(int *));
-	resultCountPerCore = malloc(NUM_CORES * sizeof(int));
+	msg_num_cores = calloc((size_t)g_core_capacity, sizeof(sig_atomic_t));
+	mainToCore = calloc((size_t)g_core_capacity, sizeof(*mainToCore));
+	coreToMain = calloc((size_t)g_core_capacity, sizeof(*coreToMain));
+	childProcessID = calloc((size_t)g_core_capacity, sizeof(pid_t));
+	isCoreIdle = calloc((size_t)g_core_capacity, sizeof(int));
+	currentTask = calloc((size_t)g_core_capacity, sizeof(int));
+	resultsPerCore = calloc((size_t)g_core_capacity, sizeof(int *));
+	resultCountPerCore = calloc((size_t)g_core_capacity, sizeof(int));
+	g_cores = calloc((size_t)g_core_capacity, sizeof(CoreSlot));
 
 	if (!msg_num_cores || !mainToCore || !coreToMain || !childProcessID ||
-		!isCoreIdle || !currentTask || !resultsPerCore || !resultCountPerCore)
+		!isCoreIdle || !currentTask || !resultsPerCore || !resultCountPerCore || !g_cores)
 	{
 		fprintf(stderr, "malloc failed\n");
 		exit(1);
 	}
 
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		isCoreIdle[i] = 1;
+		isCoreIdle[i] = 0;
 		resultCountPerCore[i] = 0;
-	}
-
-	for (int i = 0; i < NUM_CORES; i++)
-	{
+		g_cores[i].active = 0;
+		g_cores[i].results = NULL;
 		resultsPerCore[i] = malloc((size_t)total_tasks * sizeof(int));
 		if (!resultsPerCore[i])
 		{
 			fprintf(stderr, "malloc failed\n");
 			exit(1);
 		}
+		g_cores[i].results = resultsPerCore[i];
 	}
 
-	/* Populate the task queue before any forking */
 	initQueue(&g_queue, total_tasks);
-	const char *policy_name[] = {"FIFO", "PRIORITY", "ROUND_ROBIN"};
-	printf("Scheduling policy: %s\n\n", policy_name[g_policy]);
-	for (int i = 0; i < total_tasks; i++)
-	{
-		Task t;
-		t.taskID   = i;
-		t.n        = rand() % max_bits + 1;
-		t.priority = rand() % 10;
-		t.type     = (TaskType)(rand() % 4);
-		enqueue(&g_queue, t);
-	}
-
-	for (int i = 0; i < NUM_CORES; i++)
-	{
-		createPipesForCore(i);
-	}
-
-	taskLog = malloc((size_t)total_tasks * sizeof(TaskRecord));
+	taskLog = calloc((size_t)total_tasks, sizeof(TaskRecord));
 	if (!taskLog)
 	{
 		fprintf(stderr, "malloc failed\n");
 		exit(1);
 	}
 
-	for (int i = 0; i < NUM_CORES; i++)
-	{
-		pid_t pid = fork();
-		if (pid == -1)
-		{
-			fprintf(stderr, "fork failed\n");
-			exit(1);
-		}
-		else if (pid == 0)
-		{
-			closeUnusedPipeEnds_child(i);
-			runCore(i);
-		}
-		childProcessID[i] = pid;
-		closeUnusedPipeEnds_parent(i);
-		printf("Core %d created with process id %d \n", i, pid);
-		fflush(stdout);
-	}
-	printf("\n");
+	const char *policy_name[] = {"FIFO", "PRIORITY", "ROUND_ROBIN"};
+	printf("Scheduling policy: %s\n", policy_name[g_policy]);
+	printf("Core pool: min=%d max=%d (auto-scale)\n\n", g_min_cores, g_max_cores);
 
-	for (int i = 0; i < NUM_CORES; i++)
+	registerShutdownHandler();
+
+	for (int i = 0; i < g_min_cores; i++)
+		spawnCore(i);
+
+	int initial_burst = total_tasks < STREAM_INITIAL_BURST ? total_tasks : STREAM_INITIAL_BURST;
+	for (int i = 0; i < initial_burst; i++)
 	{
-		registerSignalHandler(i);
+		Task t = makeRandomTask(g_next_task_id, max_bits);
+		enqueue(&g_queue, t);
+		g_next_task_id++;
 	}
 
 	int total_results_collected = 0;
 
 	clock_gettime(CLOCK_MONOTONIC, &g_run_start);
-	while (total_results_collected < total_tasks)
+	while (!runComplete(total_results_collected, total_tasks))
 	{
-		for (int i = 0; i < NUM_CORES; i++)
+		for (int i = 0; i < g_core_capacity; i++)
 		{
-			if (msg_num_cores[i] > 0)
+			if (g_cores[i].active && msg_num_cores[i] > 0)
 			{
 				collectResult(i);
 				total_results_collected++;
 			}
 		}
+
+		streamEnqueueNext(total_tasks, max_bits);
+		maybeAutoScale();
+
 		if (g_queue.count > 0)
 		{
 			int idle = findIdleCore();
@@ -555,26 +883,29 @@ int main(int argc, char *argv[])
 
 	clock_gettime(CLOCK_MONOTONIC, &g_run_end);
 
+	if (g_shutdown_requested)
+		printf("\nGraceful shutdown complete.\n");
+
 	closeWriteEnds();
 	reap();
-	for (int i = 0; i < NUM_CORES; i++)
+	for (int i = 0; i < g_core_capacity; i++)
 	{
-		close(coreToMain[i][0]);
+		if (g_cores[i].active)
+			close(coreToMain[i][0]);
 	}
 	showResults();
-	showStatistics(total_tasks);
-	for (int i = 0; i < NUM_CORES; i++)
-	{
+	showStatistics(total_results_collected);
+	for (int i = 0; i < g_core_capacity; i++)
 		free(resultsPerCore[i]);
-	}
 	free(resultsPerCore);
-	free((void *)msg_num_cores); /* volatile sig_atomic_t* -> void*: fine, free() only cares about the address */
+	free((void *)msg_num_cores);
 	free(mainToCore);
 	free(coreToMain);
 	free(childProcessID);
 	free(isCoreIdle);
 	free(currentTask);
 	free(resultCountPerCore);
+	free(g_cores);
 	freeQueue(&g_queue);
 	free(taskLog);
 	return 0;

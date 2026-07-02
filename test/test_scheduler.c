@@ -45,6 +45,29 @@ static int signal_sent_successfully(pid_t pid, int sig)
     return kill(pid, sig) == 0;
 }
 
+static void setup_test_cores(int n)
+{
+    g_core_capacity = n;
+    g_cores = calloc((size_t)n, sizeof(CoreSlot));
+    isCoreIdle = calloc((size_t)n, sizeof(int));
+    for (int i = 0; i < n; i++)
+    {
+        g_cores[i].active = 1;
+        isCoreIdle[i] = 1;
+    }
+    NUM_CORES = n;
+}
+
+static void teardown_test_cores(void)
+{
+    free(g_cores);
+    free(isCoreIdle);
+    g_cores = NULL;
+    isCoreIdle = NULL;
+    g_core_capacity = 0;
+    NUM_CORES = 0;
+}
+
 void test_extract_bits_basic(void)
 {
     GROUP("extract_bits — Basic Correctness");
@@ -263,8 +286,7 @@ void test_find_idle_core(void)
 {
     GROUP("find_idle_core — Idle Core Selection");
 
-    NUM_CORES = 3;
-    isCoreIdle = malloc(3 * sizeof(int));
+    setup_test_cores(3);
 
     /* Test 41: All cores idle -> should return 0 (linear search picks first) */
     core_is_idle[0] = 1;
@@ -338,8 +360,7 @@ void test_find_idle_core(void)
     TEST_ASSERT(result == 0,
                 "find_idle_core() after full reset always returns core 0");
 
-    free(isCoreIdle);
-    isCoreIdle = NULL;
+    teardown_test_cores();
 }
 
 void test_pipe_mechanics(void)
@@ -877,16 +898,21 @@ void test_signal_mechanics(void)
 
 static int args_are_valid(int argc, char *argv[])
 {
-    if (argc != 4)
+    if (argc != 6)
         return 0;
     int num_tasks = atoi(argv[1]);
     int max_bits = atoi(argv[2]);
-    int num_cores = atoi(argv[3]);
+    int min_cores = atoi(argv[3]);
+    int max_cores = atoi(argv[4]);
     if (num_tasks <= 0)
         return 0;
     if (max_bits <= 0)
         return 0;
-    if (num_cores <= 0)
+    if (min_cores <= 0)
+        return 0;
+    if (max_cores <= 0)
+        return 0;
+    if (min_cores > max_cores)
         return 0;
     return 1;
 }
@@ -895,50 +921,50 @@ void test_argument_validation(void)
 {
     GROUP("Argument Validation — num_tasks and max_bits");
 
-    /* Test 81: Valid args "10 5 3" -> passes */
-    char *valid1[] = {"scheduler", "10", "5", "3"};
-    TEST_ASSERT(args_are_valid(4, valid1) == 1,
-                "Valid args: num_tasks=10, max_bits=5, num_cores=3 -> passes");
+    /* Test 81: Valid args "10 5 1 3 fifo" -> passes */
+    char *valid1[] = {"scheduler", "10", "5", "1", "3", "fifo"};
+    TEST_ASSERT(args_are_valid(6, valid1) == 1,
+                "Valid args: num_tasks=10, max_bits=5, min=1, max=3 -> passes");
 
-    /* Test 82: num_tasks=1, max_bits=1, num_cores=1 (minimum valid) */
-    char *valid2[] = {"scheduler", "1", "1", "1"};
-    TEST_ASSERT(args_are_valid(4, valid2) == 1,
-                "Minimum valid args: num_tasks=1, max_bits=1, num_cores=1 -> passes");
+    /* Test 82: num_tasks=1, max_bits=1, min=max=1 (minimum valid) */
+    char *valid2[] = {"scheduler", "1", "1", "1", "1", "fifo"};
+    TEST_ASSERT(args_are_valid(6, valid2) == 1,
+                "Minimum valid args: num_tasks=1, max_bits=1, min=max=1 -> passes");
 
     /* Test 83: Large valid values -> passes */
-    char *valid3[] = {"scheduler", "9999", "32", "8"};
-    TEST_ASSERT(args_are_valid(4, valid3) == 1,
-                "Large valid args: num_tasks=9999, max_bits=32, num_cores=8 -> passes");
+    char *valid3[] = {"scheduler", "9999", "32", "1", "8", "priority"};
+    TEST_ASSERT(args_are_valid(6, valid3) == 1,
+                "Large valid args: num_tasks=9999, max_bits=32, min=1, max=8 -> passes");
 
     /* Test 84: num_tasks=0 is invalid */
-    char *inv1[] = {"scheduler", "0", "5", "3"};
-    TEST_ASSERT(args_are_valid(4, inv1) == 0,
+    char *inv1[] = {"scheduler", "0", "5", "1", "3", "fifo"};
+    TEST_ASSERT(args_are_valid(6, inv1) == 0,
                 "num_tasks=0 is invalid -> fails");
 
     /* Test 85: max_bits=0 is invalid */
-    char *inv2[] = {"scheduler", "10", "0", "3"};
-    TEST_ASSERT(args_are_valid(4, inv2) == 0,
+    char *inv2[] = {"scheduler", "10", "0", "1", "3", "fifo"};
+    TEST_ASSERT(args_are_valid(6, inv2) == 0,
                 "max_bits=0 is invalid -> fails");
 
     /* Test 86: Negative num_tasks is invalid */
-    char *inv3[] = {"scheduler", "-5", "3", "3"};
-    TEST_ASSERT(args_are_valid(4, inv3) == 0,
+    char *inv3[] = {"scheduler", "-5", "3", "1", "3", "fifo"};
+    TEST_ASSERT(args_are_valid(6, inv3) == 0,
                 "Negative num_tasks=-5 is invalid -> fails");
 
-    /* Test 87: Negative max_bits is invalid */
-    char *inv4[] = {"scheduler", "10", "-3", "3"};
-    TEST_ASSERT(args_are_valid(4, inv4) == 0,
-                "Negative max_bits=-3 is invalid -> fails");
+    /* Test 87: min_cores > max_cores is invalid */
+    char *inv4[] = {"scheduler", "10", "5", "4", "2", "fifo"};
+    TEST_ASSERT(args_are_valid(6, inv4) == 0,
+                "min_cores=4 > max_cores=2 is invalid -> fails");
 
-    /* Test 88: Too few args (only one integer given) */
-    char *inv5[] = {"scheduler", "10"};
-    TEST_ASSERT(args_are_valid(2, inv5) == 0,
-                "Too few args (argc=2) -> fails");
+    /* Test 88: Too few args */
+    char *inv5[] = {"scheduler", "10", "5", "1"};
+    TEST_ASSERT(args_are_valid(4, inv5) == 0,
+                "Too few args (argc=4) -> fails");
 
-    /* Test 89: Too many args (five arguments given) */
-    char *inv6[] = {"scheduler", "10", "5", "3", "extra"};
-    TEST_ASSERT(args_are_valid(5, inv6) == 0,
-                "Too many args (argc=5) -> fails");
+    /* Test 89: Too many args */
+    char *inv6[] = {"scheduler", "10", "5", "1", "3", "fifo", "extra"};
+    TEST_ASSERT(args_are_valid(7, inv6) == 0,
+                "Too many args (argc=7) -> fails");
 
     /* Test 90: No args at all */
     char *inv7[] = {"scheduler"};
@@ -1148,19 +1174,12 @@ void test_integration(void)
 
     /* Test 100: idle-core state is correctly toggled by marking busy then idle */
     {
-        NUM_CORES = 3;
-        isCoreIdle = malloc(3 * sizeof(int));
-        core_is_idle[0] = 1;
-        core_is_idle[1] = 1;
-        core_is_idle[2] = 1;
-        /* Simulate assigning a task to core 0 */
+        setup_test_cores(3);
         core_is_idle[0] = 0;
         int first = find_idle_core();
-        /* Simulate core 0 finishing and becoming idle */
         core_is_idle[0] = 1;
         int second = find_idle_core();
-        free(isCoreIdle);
-        isCoreIdle = NULL;
+        teardown_test_cores();
         TEST_ASSERT(first == 1 && second == 0,
                     "Toggling core 0 busy then idle: find_idle_core gives 1 then 0");
     }
@@ -1314,6 +1333,206 @@ void test_task_queue(void)
     free_queue(&q);
 }
 
+void test_rotate_clz(void)
+{
+    GROUP("Task Types — rotateLeft");
+
+    /* Test 123: rotateLeft(1, 1) == 2 */
+    TEST_ASSERT(rotate_left(1, 1) == 2,
+                "rotateLeft(1, 1) == 2  [0001 -> 0010]");
+
+    /* Test 124: rotateLeft(0x80000000, 1) wraps high bit to low */
+    TEST_ASSERT(rotate_left((int)0x80000000u, 1) == 1,
+                "rotateLeft(0x80000000, 1) == 1  [wrap-around]");
+
+    /* Test 125: rotateLeft(x, 0) is identity */
+    TEST_ASSERT(rotate_left(42, 0) == 42,
+                "rotateLeft(42, 0) == 42  [zero shift is identity]");
+
+    GROUP("Task Types — countLeadingZeros");
+
+    /* Test 126: clz(0) == 32 */
+    TEST_ASSERT(clz_bits(0) == 32,
+                "countLeadingZeros(0) == 32");
+
+    /* Test 127: clz(1) == 31 */
+    TEST_ASSERT(clz_bits(1) == 31,
+                "countLeadingZeros(1) == 31");
+
+    /* Test 128: clz(0x80000000) == 0 */
+    TEST_ASSERT(clz_bits((int)0x80000000u) == 0,
+                "countLeadingZeros(0x80000000) == 0");
+}
+
+void test_auto_scale_logic(void)
+{
+    GROUP("Auto-Scale — shouldScaleUp / shouldScaleDown");
+
+    g_min_cores = 1;
+    g_max_cores = 4;
+    setup_test_cores(2);
+
+    /* Test 129: scale up when queue depth exceeds active * threshold */
+    TEST_ASSERT(should_scale_up(5) == 1,
+                "shouldScaleUp: queue=5, active=2, max=4 -> true");
+
+    /* Test 130: no scale up at max cores */
+    g_max_cores = 2;
+    TEST_ASSERT(should_scale_up(10) == 0,
+                "shouldScaleUp: at max cores -> false");
+    g_max_cores = 4;
+
+    /* Test 131: no scale up when queue is shallow */
+    TEST_ASSERT(should_scale_up(2) == 0,
+                "shouldScaleUp: queue=2, active=2 -> false");
+
+    /* Test 132: scale down when queue empty long enough and spare core idle */
+    core_is_idle[1] = 1;
+    TEST_ASSERT(should_scale_down(0, SCALE_DOWN_EMPTY_TICKS) == 1,
+                "shouldScaleDown: empty queue, idle core 1 above min -> true");
+
+    /* Test 133: no scale down while queue has work */
+    TEST_ASSERT(should_scale_down(3, SCALE_DOWN_EMPTY_TICKS) == 0,
+                "shouldScaleDown: queue non-empty -> false");
+
+    /* Test 134: no scale down before empty tick threshold */
+    TEST_ASSERT(should_scale_down(0, SCALE_DOWN_EMPTY_TICKS - 1) == 0,
+                "shouldScaleDown: not enough empty ticks -> false");
+
+    teardown_test_cores();
+}
+
+void test_stream_enqueue(void)
+{
+    GROUP("Stream Enqueue — high-water mark");
+
+    init_queue(&g_queue, 20);
+    taskLog = calloc(20, sizeof(TaskRecord));
+    g_next_task_id = 0;
+    g_tasks_submitted = 0;
+    g_shutdown_requested = 0;
+
+    /* Test 135: stream fills up to high-water mark */
+    stream_enqueue_next(20, 4);
+    TEST_ASSERT(g_queue.count == STREAM_HIGH_WATER,
+                "streamEnqueueNext fills queue to STREAM_HIGH_WATER");
+
+    /* Test 136: further calls do not exceed high-water */
+    stream_enqueue_next(20, 4);
+    TEST_ASSERT(g_queue.count == STREAM_HIGH_WATER,
+                "streamEnqueueNext respects high-water on second call");
+
+    /* Test 137: shutdown flag stops streaming */
+    g_shutdown_requested = 1;
+    g_next_task_id = 0;
+    free_queue(&g_queue);
+    init_queue(&g_queue, 20);
+    g_tasks_submitted = 0;
+    stream_enqueue_next(20, 4);
+    TEST_ASSERT(g_queue.count == 0,
+                "streamEnqueueNext does nothing when shutdown requested");
+
+    free(taskLog);
+    taskLog = NULL;
+    free_queue(&g_queue);
+    g_shutdown_requested = 0;
+    g_next_task_id = 0;
+    g_tasks_submitted = 0;
+}
+
+void test_spawn_retire(void)
+{
+    GROUP("Core Lifecycle — spawnCore / retireCore");
+
+    g_min_cores = 1;
+    g_max_cores = 2;
+    g_core_capacity = 2;
+    main_pid = getpid();
+    g_scale_up_count = 0;
+    g_scale_down_count = 0;
+
+    msg_num_cores = calloc(2, sizeof(sig_atomic_t));
+    mainToCore = calloc(2, sizeof(*mainToCore));
+    coreToMain = calloc(2, sizeof(*coreToMain));
+    childProcessID = calloc(2, sizeof(pid_t));
+    isCoreIdle = calloc(2, sizeof(int));
+    currentTask = calloc(2, sizeof(int));
+    resultsPerCore = calloc(2, sizeof(int *));
+    resultCountPerCore = calloc(2, sizeof(int));
+    g_cores = calloc(2, sizeof(CoreSlot));
+
+    for (int i = 0; i < 2; i++)
+    {
+        resultsPerCore[i] = calloc(10, sizeof(int));
+        resultCountPerCore[i] = 0;
+        g_cores[i].results = resultsPerCore[i];
+    }
+
+    spawn_core(0);
+    TEST_ASSERT(g_cores[0].active == 1 && countActiveCores() == 1,
+                "spawnCore(0): core 0 active, count=1");
+
+    spawn_core(1);
+    TEST_ASSERT(g_cores[1].active == 1 && countActiveCores() == 2,
+                "spawnCore(1): core 1 active, count=2");
+
+    retire_core(1);
+    TEST_ASSERT(g_cores[1].active == 0 && countActiveCores() == 1,
+                "retireCore(1): core 1 inactive, count=1");
+
+    /* Test 141: cannot retire below min_cores */
+    retire_core(0);
+    TEST_ASSERT(g_cores[0].active == 1,
+                "retireCore(0): min core cannot be retired");
+
+    close(mainToCore[0][1]);
+    waitpid(childProcessID[0], NULL, 0);
+    close(coreToMain[0][0]);
+
+    for (int i = 0; i < 2; i++)
+        free(resultsPerCore[i]);
+    free(resultsPerCore);
+    free(resultCountPerCore);
+    free(currentTask);
+    free(isCoreIdle);
+    free(childProcessID);
+    free(mainToCore);
+    free(coreToMain);
+    free((void *)msg_num_cores);
+    free(g_cores);
+    resultsPerCore = NULL;
+    g_cores = NULL;
+    NUM_CORES = 0;
+}
+
+void test_statistics_extended(void)
+{
+    GROUP("Statistics — percentiles and queue wait");
+
+    TaskRecord rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.enqueuedAt.tv_sec = 0;
+    rec.enqueuedAt.tv_nsec = 0;
+    rec.assignedAt.tv_sec = 0;
+    rec.assignedAt.tv_nsec = 500000000L;
+    rec.completedAt.tv_sec = 2;
+    rec.completedAt.tv_nsec = 0;
+
+    /* Test 142: queue wait is 0.5 s */
+    TEST_ASSERT(test_queue_wait_seconds(&rec) > 0.49 &&
+                test_queue_wait_seconds(&rec) < 0.51,
+                "queue wait: enqueuedAt to assignedAt = 0.5 s");
+
+  double values[] = {1.0, 2.0, 3.0, 4.0, 100.0};
+    /* Test 143: p50 of five values */
+    TEST_ASSERT(test_percentile(values, 5, 50.0) == 3.0,
+                "percentile p50 of [1,2,3,4,100] == 3.0");
+
+    /* Test 144: p95 closer to tail */
+    TEST_ASSERT(test_percentile(values, 5, 95.0) >= 4.0,
+                "percentile p95 of [1,2,3,4,100] >= 4.0");
+}
+
 int main(void)
 {
     printf("=======================================================\n");
@@ -1332,6 +1551,11 @@ int main(void)
     test_integration();             /* Tests  91-100 */
     test_task_queue();              /* Tests 101-112 */
     test_task_types();              /* Tests 113-122 */
+    test_rotate_clz();              /* Tests 123-128 */
+    test_auto_scale_logic();        /* Tests 129-134 */
+    test_stream_enqueue();          /* Tests 135-137 */
+    test_spawn_retire();            /* Tests 138-141 */
+    test_statistics_extended();     /* Tests 142-144 */
 
     printf("\n=======================================================\n");
     printf("  Results: %d / %d passed", tests_passed, tests_run);
