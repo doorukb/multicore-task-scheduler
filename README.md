@@ -59,12 +59,3 @@ make test                                      # builds and runs the test suite 
 | `fifo` | Tasks dequeued in the order they were enqueued. |
 | `priority` | Lowest `priority` value dequeued first (ties broken by queue order). |
 | `rr` | Same dequeue order as FIFO; round-robin only affects which idle core wins ties when multiple are free. |
-
-## Tests
-
-`test/test_scheduler.c` is a from-scratch test framework (no external
-dependencies) covering bit operations, message format/parse round-trips,
-pipe and fork mechanics, signal handling, all three queue policies, task
-dispatch by type, auto-scale predicates, stream enqueue, core spawn/retire,
-extended statistics, argument validation, and full end-to-end task cycles —
-144 checks in total. Run with `make test`.
