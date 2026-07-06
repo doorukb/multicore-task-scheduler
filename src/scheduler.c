@@ -131,26 +131,41 @@ void createPipesForCore(int coreIndex)
 	}
 }
 
+/* Close a pipe fd tracked in the shared arrays and mark the slot invalid.
+ * The sentinel matters: the parent closes its unused ends but the array
+ * slots kept the stale numbers, and once the kernel reused those numbers
+ * for a newly spawned core's pipes, the next forked child "closing the
+ * other cores' fds" was really closing its *own* pipes. It then read EOF,
+ * exited, and the scheduler died of SIGPIPE assigning work to it. */
+static void close_fd(int *fd)
+{
+	if (*fd >= 0)
+	{
+		close(*fd);
+		*fd = -1;
+	}
+}
+
 void closeUnusedPipeEnds_child(int coreIndex)
 {
-	close(mainToCore[coreIndex][1]);
-	close(coreToMain[coreIndex][0]);
+	close_fd(&mainToCore[coreIndex][1]);
+	close_fd(&coreToMain[coreIndex][0]);
 	for (int i = 0; i < g_core_capacity; i++)
 	{
 		if (i != coreIndex && g_cores[i].active)
 		{
-			close(mainToCore[i][0]);
-			close(mainToCore[i][1]);
-			close(coreToMain[i][0]);
-			close(coreToMain[i][1]);
+			close_fd(&mainToCore[i][0]);
+			close_fd(&mainToCore[i][1]);
+			close_fd(&coreToMain[i][0]);
+			close_fd(&coreToMain[i][1]);
 		}
 	}
 }
 
 void closeUnusedPipeEnds_parent(int coreIndex)
 {
-	close(mainToCore[coreIndex][0]);
-	close(coreToMain[coreIndex][1]);
+	close_fd(&mainToCore[coreIndex][0]);
+	close_fd(&coreToMain[coreIndex][1]);
 }
 
 void signalHandlerCore(int sig, siginfo_t *info, void *ucontext)
@@ -326,8 +341,8 @@ void runCore(int coreIndex)
 	}
 	printf("Core %d's pipe is now closed\n", coreIndex);
 	fflush(stdout);
-	close(mainToCore[coreIndex][0]);
-	close(coreToMain[coreIndex][1]);
+	close_fd(&mainToCore[coreIndex][0]);
+	close_fd(&coreToMain[coreIndex][1]);
 	exit(0);
 }
 
@@ -451,9 +466,9 @@ void retireCore(int index)
 	printf("[scale] retiring core %d (pid=%d)\n", index, (int)g_cores[index].pid);
 	fflush(stdout);
 
-	close(mainToCore[index][1]);
+	close_fd(&mainToCore[index][1]);
 	waitpid(g_cores[index].pid, NULL, 0);
-	close(coreToMain[index][0]);
+	close_fd(&coreToMain[index][0]);
 
 	g_cores[index].active = 0;
 	g_cores[index].pid = 0;
@@ -578,7 +593,7 @@ void closeWriteEnds(void)
 			continue;
 		printf("Closing write end of core %d \n", i);
 		fflush(stdout);
-		close(mainToCore[i][1]);
+		close_fd(&mainToCore[i][1]);
 	}
 	printf("\n");
 }
@@ -811,6 +826,13 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "malloc failed\n");
 		exit(1);
 	}
+	/* pipe fds start as "not a descriptor", never as fd 0 (stdin) */
+	for (int i = 0; i < g_core_capacity; i++)
+	{
+		mainToCore[i][0] = mainToCore[i][1] = -1;
+		coreToMain[i][0] = coreToMain[i][1] = -1;
+	}
+
 
 	for (int i = 0; i < g_core_capacity; i++)
 	{
@@ -891,7 +913,7 @@ int main(int argc, char *argv[])
 	for (int i = 0; i < g_core_capacity; i++)
 	{
 		if (g_cores[i].active)
-			close(coreToMain[i][0]);
+			close_fd(&coreToMain[i][0]);
 	}
 	showResults();
 	showStatistics(total_results_collected);
