@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (zero warnings enforced)
+        run: make CFLAGS="-Wall -Wextra -Wpedantic -Werror -std=c11 -O2 -g -Iinclude"
+      - name: Unit tests
+        run: make test
+      - name: End-to-end run for every policy
+        run: |
+          make
+          for policy in fifo priority rr; do
+            ./bin/scheduler 30 8 1 4 "$policy" > run.log 2>&1
+            grep -q "Throughput" run.log || { echo "no stats for $policy"; cat run.log; exit 1; }
+            [ "$(grep -c 'Scheduling policy' run.log)" -eq 1 ] || { echo "duplicated banner in $policy"; exit 1; }
+          done
