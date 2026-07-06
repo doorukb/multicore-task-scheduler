@@ -1,5 +1,7 @@
 # Multicore Task Scheduler
 
+[![CI](https://github.com/doorukb/Parallel-processing/actions/workflows/ci.yml/badge.svg)](https://github.com/doorukb/Parallel-processing/actions/workflows/ci.yml)
+
 A scheduler that simulates a multi-core CPU using real OS primitives: each
 "core" is a forked child process, the scheduler talks to it over a pair of
 pipes, and task completion is signaled asynchronously with real-time
