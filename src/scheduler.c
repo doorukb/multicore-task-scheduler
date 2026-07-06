@@ -336,7 +336,8 @@ void runCore(int coreIndex)
 		}
 		printf("Core %d finished task %d, result = %d\n", coreIndex, taskID, result);
 		fflush(stdout);
-		write(coreToMain[coreIndex][1], &result, sizeof(int));
+		if (write(coreToMain[coreIndex][1], &result, sizeof(int)) == -1)
+			break; /* parent is gone; shut this core down */
 		kill(main_pid, SIGRTMIN + coreIndex);
 	}
 	printf("Core %d's pipe is now closed\n", coreIndex);
@@ -546,7 +547,17 @@ void assignTaskToCore(int coreIndex, Task t)
 	printf("Assigning task %d (type %d, priority %d) to core %d\n",
 	       t.taskID, (int)t.type, t.priority, coreIndex);
 	fflush(stdout);
-	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
+	if (write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1) == -1)
+	{
+		/* The core died underneath us: requeue the task and retire the
+		 * slot instead of losing work (SIGPIPE itself is ignored). */
+		perror("assignTaskToCore: write");
+		enqueue(&g_queue, t);
+		g_cores[coreIndex].active = 0;
+		isCoreIdle[coreIndex] = 0;
+		NUM_CORES = countActiveCores();
+		return;
+	}
 	isCoreIdle[coreIndex] = 0;
 	currentTask[coreIndex] = t.taskID;
 	g_cores[coreIndex].isIdle = 0;
@@ -562,7 +573,12 @@ void assignTaskToCore(int coreIndex, Task t)
 void collectResult(int coreIndex)
 {
 	int result;
-	read(coreToMain[coreIndex][0], &result, sizeof(int));
+	if (read(coreToMain[coreIndex][0], &result, sizeof(int)) != (ssize_t)sizeof(int))
+	{
+		fprintf(stderr, "collectResult: short read from core %d\n", coreIndex);
+		--msg_num_cores[coreIndex];
+		return;
+	}
 	int taskID = currentTask[coreIndex];
 	int index = resultCountPerCore[coreIndex];
 	resultsPerCore[coreIndex][index] = result;
@@ -815,6 +831,7 @@ int main(int argc, char *argv[])
 	g_policy = policy;
 	srand((unsigned int)time(NULL));
 	main_pid = getpid();
+	signal(SIGPIPE, SIG_IGN); /* dead cores surface as EPIPE on write */
 
 	msg_num_cores = calloc((size_t)g_core_capacity, sizeof(sig_atomic_t));
 	mainToCore = calloc((size_t)g_core_capacity, sizeof(*mainToCore));
