@@ -424,6 +424,12 @@ void spawnCore(int index)
 
 	createPipesForCore(index);
 
+	/* Flush stdio before forking: with output piped (fully buffered),
+	 * the child inherits any pending buffer and replays it on its first
+	 * flush - the startup banner used to appear once per spawned core. */
+	fflush(stdout);
+	fflush(stderr);
+
 	pid_t pid = fork();
 	if (pid == -1)
 	{
