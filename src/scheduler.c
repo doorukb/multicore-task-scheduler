@@ -131,26 +131,41 @@ void createPipesForCore(int coreIndex)
 	}
 }
 
+/* Close a pipe fd tracked in the shared arrays and mark the slot invalid.
+ * The sentinel matters: the parent closes its unused ends but the array
+ * slots kept the stale numbers, and once the kernel reused those numbers
+ * for a newly spawned core's pipes, the next forked child "closing the
+ * other cores' fds" was really closing its *own* pipes. It then read EOF,
+ * exited, and the scheduler died of SIGPIPE assigning work to it. */
+static void close_fd(int *fd)
+{
+	if (*fd >= 0)
+	{
+		close(*fd);
+		*fd = -1;
+	}
+}
+
 void closeUnusedPipeEnds_child(int coreIndex)
 {
-	close(mainToCore[coreIndex][1]);
-	close(coreToMain[coreIndex][0]);
+	close_fd(&mainToCore[coreIndex][1]);
+	close_fd(&coreToMain[coreIndex][0]);
 	for (int i = 0; i < g_core_capacity; i++)
 	{
 		if (i != coreIndex && g_cores[i].active)
 		{
-			close(mainToCore[i][0]);
-			close(mainToCore[i][1]);
-			close(coreToMain[i][0]);
-			close(coreToMain[i][1]);
+			close_fd(&mainToCore[i][0]);
+			close_fd(&mainToCore[i][1]);
+			close_fd(&coreToMain[i][0]);
+			close_fd(&coreToMain[i][1]);
 		}
 	}
 }
 
 void closeUnusedPipeEnds_parent(int coreIndex)
 {
-	close(mainToCore[coreIndex][0]);
-	close(coreToMain[coreIndex][1]);
+	close_fd(&mainToCore[coreIndex][0]);
+	close_fd(&coreToMain[coreIndex][1]);
 }
 
 void signalHandlerCore(int sig, siginfo_t *info, void *ucontext)
@@ -321,13 +336,14 @@ void runCore(int coreIndex)
 		}
 		printf("Core %d finished task %d, result = %d\n", coreIndex, taskID, result);
 		fflush(stdout);
-		write(coreToMain[coreIndex][1], &result, sizeof(int));
+		if (write(coreToMain[coreIndex][1], &result, sizeof(int)) == -1)
+			break; /* parent is gone; shut this core down */
 		kill(main_pid, SIGRTMIN + coreIndex);
 	}
 	printf("Core %d's pipe is now closed\n", coreIndex);
 	fflush(stdout);
-	close(mainToCore[coreIndex][0]);
-	close(coreToMain[coreIndex][1]);
+	close_fd(&mainToCore[coreIndex][0]);
+	close_fd(&coreToMain[coreIndex][1]);
 	exit(0);
 }
 
@@ -409,6 +425,12 @@ void spawnCore(int index)
 
 	createPipesForCore(index);
 
+	/* Flush stdio before forking: with output piped (fully buffered),
+	 * the child inherits any pending buffer and replays it on its first
+	 * flush - the startup banner used to appear once per spawned core. */
+	fflush(stdout);
+	fflush(stderr);
+
 	pid_t pid = fork();
 	if (pid == -1)
 	{
@@ -451,9 +473,9 @@ void retireCore(int index)
 	printf("[scale] retiring core %d (pid=%d)\n", index, (int)g_cores[index].pid);
 	fflush(stdout);
 
-	close(mainToCore[index][1]);
+	close_fd(&mainToCore[index][1]);
 	waitpid(g_cores[index].pid, NULL, 0);
-	close(coreToMain[index][0]);
+	close_fd(&coreToMain[index][0]);
 
 	g_cores[index].active = 0;
 	g_cores[index].pid = 0;
@@ -525,7 +547,17 @@ void assignTaskToCore(int coreIndex, Task t)
 	printf("Assigning task %d (type %d, priority %d) to core %d\n",
 	       t.taskID, (int)t.type, t.priority, coreIndex);
 	fflush(stdout);
-	write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1);
+	if (write(mainToCore[coreIndex][1], buffer, strlen(buffer) + 1) == -1)
+	{
+		/* The core died underneath us: requeue the task and retire the
+		 * slot instead of losing work (SIGPIPE itself is ignored). */
+		perror("assignTaskToCore: write");
+		enqueue(&g_queue, t);
+		g_cores[coreIndex].active = 0;
+		isCoreIdle[coreIndex] = 0;
+		NUM_CORES = countActiveCores();
+		return;
+	}
 	isCoreIdle[coreIndex] = 0;
 	currentTask[coreIndex] = t.taskID;
 	g_cores[coreIndex].isIdle = 0;
@@ -541,7 +573,12 @@ void assignTaskToCore(int coreIndex, Task t)
 void collectResult(int coreIndex)
 {
 	int result;
-	read(coreToMain[coreIndex][0], &result, sizeof(int));
+	if (read(coreToMain[coreIndex][0], &result, sizeof(int)) != (ssize_t)sizeof(int))
+	{
+		fprintf(stderr, "collectResult: short read from core %d\n", coreIndex);
+		--msg_num_cores[coreIndex];
+		return;
+	}
 	int taskID = currentTask[coreIndex];
 	int index = resultCountPerCore[coreIndex];
 	resultsPerCore[coreIndex][index] = result;
@@ -578,7 +615,7 @@ void closeWriteEnds(void)
 			continue;
 		printf("Closing write end of core %d \n", i);
 		fflush(stdout);
-		close(mainToCore[i][1]);
+		close_fd(&mainToCore[i][1]);
 	}
 	printf("\n");
 }
@@ -794,6 +831,7 @@ int main(int argc, char *argv[])
 	g_policy = policy;
 	srand((unsigned int)time(NULL));
 	main_pid = getpid();
+	signal(SIGPIPE, SIG_IGN); /* dead cores surface as EPIPE on write */
 
 	msg_num_cores = calloc((size_t)g_core_capacity, sizeof(sig_atomic_t));
 	mainToCore = calloc((size_t)g_core_capacity, sizeof(*mainToCore));
@@ -811,6 +849,13 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "malloc failed\n");
 		exit(1);
 	}
+	/* pipe fds start as "not a descriptor", never as fd 0 (stdin) */
+	for (int i = 0; i < g_core_capacity; i++)
+	{
+		mainToCore[i][0] = mainToCore[i][1] = -1;
+		coreToMain[i][0] = coreToMain[i][1] = -1;
+	}
+
 
 	for (int i = 0; i < g_core_capacity; i++)
 	{
@@ -891,7 +936,7 @@ int main(int argc, char *argv[])
 	for (int i = 0; i < g_core_capacity; i++)
 	{
 		if (g_cores[i].active)
-			close(coreToMain[i][0]);
+			close_fd(&coreToMain[i][0]);
 	}
 	showResults();
 	showStatistics(total_results_collected);
